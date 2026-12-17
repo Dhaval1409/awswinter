@@ -8,7 +8,9 @@ import {
   Marker,
   Popup,
   StyleSpecification,
+  setWorkerUrl,
 } from "maplibre-gl";
+import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AHMEDABAD_CENTER,
@@ -17,6 +19,8 @@ import {
 } from "../../lib/geo.ts";
 import { Place, Report } from "../../types/index.ts";
 import { useTheme } from "../common/ThemeContext.tsx";
+
+setWorkerUrl(maplibreWorkerUrl);
 
 interface ReliefLeafletMapProps {
   places?: Place[];
@@ -481,6 +485,7 @@ export function ReliefLeafletMap({
   const reportsRef = useRef(reports);
   const showHelpZonesRef = useRef(showHelpNeededAreas);
   const routeCoordsRef = useRef(routeCoords);
+  const prevCenterRef = useRef(center);
 
   reportsRef.current = reports;
   showHelpZonesRef.current = showHelpNeededAreas;
@@ -1004,6 +1009,25 @@ export function ReliefLeafletMap({
       essential: true,
     });
   }, [focusCoords, is3D]);
+
+  // Smoothly pan/fly when global user center updates
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || selectedPlaceId || focusCoords) return;
+    const prev = prevCenterRef.current;
+    const moved =
+      Math.abs(center.lat - prev.lat) > 0.002 ||
+      Math.abs(center.lng - prev.lng) > 0.002;
+    if (!moved) return;
+    prevCenterRef.current = center;
+    map.flyTo({
+      center: [center.lng, center.lat],
+      zoom: 12.6,
+      pitch: is3D ? 52 : 0,
+      speed: 1.35,
+      essential: true,
+    });
+  }, [center.lat, center.lng, selectedPlaceId, focusCoords, is3D]);
 
   const handleToggle3D = () => {
     const map = mapRef.current;

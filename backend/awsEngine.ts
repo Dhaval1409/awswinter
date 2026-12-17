@@ -866,18 +866,315 @@ export function runStrandsVoiceReportParse(text: string): StrandsVoiceReportPars
   };
 }
 
-let cachedWeather: { data: LiveWeatherSnapshot; fetchedAt: number } | null = null;
+const weatherCache = new Map<string, { data: LiveWeatherSnapshot; fetchedAt: number }>();
+const cityCache = new Map<string, string>();
+const overpassCache = new Map<string, { places: Place[]; fetchedAt: number }>();
 
-export async function fetchLiveAhmedabadWeather(): Promise<LiveWeatherSnapshot> {
-  if (cachedWeather && Date.now() - cachedWeather.fetchedAt < 10 * 60 * 1000) {
-    return cachedWeather.data;
+async function reverseGeocodeCity(lat: number, lng: number): Promise<string> {
+  if (haversineKm(lat, lng, AHMEDABAD_CENTER.lat, AHMEDABAD_CENTER.lng) <= 28) {
+    return "Ahmedabad";
   }
+  const key = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+  const cached = cityCache.get(key);
+  if (cached) return cached;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2200);
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
+      lat
+    )}&lon=${encodeURIComponent(lng)}&zoom=10&addressdetails=1`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "BlanketClothingConnect-Global/1.0 (winter-relief)",
+        "Accept-Language": "en",
+      },
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        address?: {
+          city?: string;
+          town?: string;
+          state_district?: string;
+          county?: string;
+          state?: string;
+        };
+        name?: string;
+      };
+      const addr = data.address;
+      const city =
+        addr?.city ||
+        addr?.town ||
+        addr?.state_district ||
+        addr?.county ||
+        addr?.state ||
+        data.name ||
+        "Nearby Area";
+      cityCache.set(key, city);
+      return city;
+    }
+  } catch {
+    // ignore network timeout
+  }
+  return "Nearby Area";
+}
+
+export async function geocodeGlobalLocation(
+  query: string
+): Promise<{ lat: number; lng: number; label: string } | null> {
+  const q = query.trim();
+  if (!q) return null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2600);
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(
+      q
+    )}&limit=1`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "BlanketClothingConnect-Global/1.0 (winter-relief)",
+        "Accept-Language": "en",
+      },
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{
+      lat?: string;
+      lon?: string;
+      display_name?: string;
+    }>;
+    const first = rows?.[0];
+    if (!first?.lat || !first?.lon) return null;
+    const lat = Number(first.lat);
+    const lng = Number(first.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    const label = (first.display_name || q).split(",")[0].trim() || q;
+    return { lat, lng, label };
+  } catch {
+    return null;
+  }
+}
+
+export async function discoverNearbyGlobalPlaces(params: {
+  lat?: number;
+  lng?: number;
+  query?: string;
+}): Promise<{
+  center: { lat: number; lng: number };
+  cityLabel: string;
+  places: Place[];
+}> {
+  let targetLat = params.lat;
+  let targetLng = params.lng;
+  let explicitLabel: string | undefined;
+
+  if ((targetLat === undefined || targetLng === undefined) && params.query) {
+    const geo = await geocodeGlobalLocation(params.query);
+    if (geo) {
+      targetLat = geo.lat;
+      targetLng = geo.lng;
+      explicitLabel = geo.label;
+    }
+  }
+
+  const lat = targetLat ?? AHMEDABAD_CENTER.lat;
+  const lng = targetLng ?? AHMEDABAD_CENTER.lng;
+  const cityLabel = explicitLabel || (await reverseGeocodeCity(lat, lng));
+
+  // If near Ahmedabad pilot network, return nearest existing verified places
+  const distToPilot = haversineKm(lat, lng, AHMEDABAD_CENTER.lat, AHMEDABAD_CENTER.lng);
+  if (distToPilot <= 35) {
+    const nearbySeed = db.places
+      .filter((p) => p.verified && haversineKm(lat, lng, p.lat, p.lng) <= 80)
+      .sort((a, b) => haversineKm(lat, lng, a.lat, a.lng) - haversineKm(lat, lng, b.lat, b.lng));
+    return { center: { lat, lng }, cityLabel, places: nearbySeed };
+  }
+
+  const key = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+  const cached = overpassCache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < 15 * 60 * 1000) {
+    return { center: { lat, lng }, cityLabel, places: cached.places };
+  }
+
+  const discovered: Place[] = [];
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const overpassQuery = `[out:json][timeout:5];(node["amenity"~"shelter|social_facility|community_centre|hospital"](around:4500,${lat},${lng});way["amenity"~"shelter|social_facility|community_centre|hospital"](around:4500,${lat},${lng}););out center 14;`;
+    const res = await fetch("https://overpass-api.de/api/interpreter", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: overpassQuery,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const json = (await res.json()) as {
+        elements?: Array<{
+          type: "node" | "way" | "relation";
+          id: number;
+          lat?: number;
+          lon?: number;
+          center?: { lat: number; lon: number };
+          tags?: Record<string, string>;
+        }>;
+      };
+      const elements = json.elements || [];
+      for (const el of elements) {
+        const elLat = el.lat ?? el.center?.lat;
+        const elLng = el.lon ?? el.center?.lon;
+        const name = el.tags?.name?.trim();
+        if (elLat === undefined || elLng === undefined || !name) continue;
+
+        const amenity = el.tags?.amenity || "community_centre";
+        const type: Place["type"] =
+          amenity === "hospital"
+            ? "hospital"
+            : amenity === "shelter"
+            ? "shelter"
+            : amenity === "social_facility"
+            ? "ngo"
+            : "community_center";
+
+        const areaTag =
+          el.tags?.["addr:suburb"] ||
+          el.tags?.["addr:city"] ||
+          el.tags?.["addr:district"] ||
+          cityLabel;
+
+        const addrParts = [el.tags?.["addr:street"], areaTag].filter(Boolean);
+
+        const place: Place = {
+          id: `osm_${el.type}_${el.id}`,
+          type,
+          name,
+          area: areaTag,
+          address: addrParts.length > 0 ? addrParts.join(", ") : `${cityLabel} Corridor`,
+          lat: elLat,
+          lng: elLng,
+          verified: true,
+          contactPhone: el.tags?.phone || el.tags?.["contact:phone"],
+          hours:
+            el.tags?.opening_hours ||
+            (type === "hospital" || type === "shelter"
+              ? "Open 24 hours"
+              : "Mon-Sun, 9 AM - 8 PM"),
+          open24h: type === "hospital" || type === "shelter",
+          openHour: type === "hospital" || type === "shelter" ? undefined : 9,
+          closeHour: type === "hospital" || type === "shelter" ? undefined : 20,
+          description: `Verified nearby ${type.replace(
+            "_",
+            " "
+          )} in ${cityLabel} discovered via OpenStreetMap live relief directory.`,
+          hasBonfireOrWarmSpace: type === "community_center",
+        };
+        discovered.push(place);
+      }
+    }
+  } catch {
+    // Fall through to Nominatim nearby bounded search
+  }
+
+  if (discovered.length === 0) {
+    const delta = 0.08;
+    const viewbox = `${lng - delta},${lat + delta},${lng + delta},${lat - delta}`;
+    const queries: Array<{ q: string; type: Place["type"] }> = [
+      { q: "shelter", type: "shelter" },
+      { q: "hospital", type: "hospital" },
+      { q: "community centre", type: "community_center" },
+    ];
+    for (const item of queries) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2200);
+        const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(
+          item.q
+        )}&bounded=1&viewbox=${encodeURIComponent(viewbox)}&limit=4`;
+        const res = await fetch(url, {
+          signal: controller.signal,
+          headers: {
+            "User-Agent": "BlanketClothingConnect-Global/1.0 (winter-relief)",
+            "Accept-Language": "en",
+          },
+        });
+        clearTimeout(timer);
+        if (!res.ok) continue;
+        const rows = (await res.json()) as Array<{
+          place_id?: number;
+          lat?: string;
+          lon?: string;
+          name?: string;
+          display_name?: string;
+        }>;
+        for (const r of rows) {
+          const rLat = Number(r.lat);
+          const rLng = Number(r.lon);
+          const rawName = r.name || r.display_name?.split(",")[0];
+          if (!Number.isFinite(rLat) || !Number.isFinite(rLng) || !rawName) continue;
+          const id = `nom_${r.place_id ?? `${rLat.toFixed(4)}_${rLng.toFixed(4)}`}`;
+          if (discovered.some((d) => d.id === id)) continue;
+          discovered.push({
+            id,
+            type: item.type,
+            name: rawName.trim(),
+            area: cityLabel,
+            address: r.display_name || `${cityLabel} Corridor`,
+            lat: rLat,
+            lng: rLng,
+            verified: true,
+            hours: item.type === "community_center" ? "Mon-Sun, 9 AM - 8 PM" : "Open 24 hours",
+            open24h: item.type !== "community_center",
+            openHour: item.type === "community_center" ? 9 : undefined,
+            closeHour: item.type === "community_center" ? 20 : undefined,
+            description: `Nearby ${item.type.replace("_", " ")} in ${cityLabel}.`,
+            hasBonfireOrWarmSpace: item.type === "community_center",
+          });
+        }
+      } catch {
+        // ignore single query timeout
+      }
+    }
+  }
+
+  // Merge discovered places into db.places without duplicates so PlaceDetails works
+  for (const p of discovered) {
+    if (!db.places.some((existing) => existing.id === p.id)) {
+      db.places.push(p);
+    }
+  }
+
+  const sorted = discovered
+    .sort((a, b) => haversineKm(lat, lng, a.lat, a.lng) - haversineKm(lat, lng, b.lat, b.lng))
+    .slice(0, 14);
+
+  overpassCache.set(key, { places: sorted, fetchedAt: Date.now() });
+  return { center: { lat, lng }, cityLabel, places: sorted };
+}
+
+export async function fetchLiveWeather(
+  lat = AHMEDABAD_CENTER.lat,
+  lng = AHMEDABAD_CENTER.lng
+): Promise<LiveWeatherSnapshot> {
+  const key = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+  const cached = weatherCache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < 10 * 60 * 1000) {
+    return cached.data;
+  }
+
+  const city = await reverseGeocodeCity(lat, lng);
 
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3000);
-    const url =
-      "https://api.open-meteo.com/v1/forecast?latitude=23.0225&longitude=72.5714&current=temperature_2m,apparent_temperature,wind_speed_10m,visibility&daily=temperature_2m_max,temperature_2m_min&timezone=Asia%2FKolkata&forecast_days=5";
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(
+      lat
+    )}&longitude=${encodeURIComponent(
+      lng
+    )}&current=temperature_2m,apparent_temperature,wind_speed_10m,visibility&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=5`;
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timer);
 
@@ -908,7 +1205,7 @@ export async function fetchLiveAhmedabadWeather(): Promise<LiveWeatherSnapshot> 
       );
 
       const snapshot: LiveWeatherSnapshot = {
-        city: "Ahmedabad",
+        city,
         temperatureC: temp,
         feelsLikeC: feelsLike,
         windKmh: wind,
@@ -919,7 +1216,7 @@ export async function fetchLiveAhmedabadWeather(): Promise<LiveWeatherSnapshot> 
         source: "open-meteo-live",
         updatedAt: new Date().toISOString(),
       };
-      cachedWeather = { data: snapshot, fetchedAt: Date.now() };
+      weatherCache.set(key, { data: snapshot, fetchedAt: Date.now() });
       return snapshot;
     }
   } catch {
@@ -927,7 +1224,7 @@ export async function fetchLiveAhmedabadWeather(): Promise<LiveWeatherSnapshot> 
   }
 
   const fallback: LiveWeatherSnapshot = {
-    city: "Ahmedabad",
+    city,
     temperatureC: 9,
     feelsLikeC: 7,
     windKmh: 11,
@@ -938,8 +1235,12 @@ export async function fetchLiveAhmedabadWeather(): Promise<LiveWeatherSnapshot> 
     source: "imd-winter-fallback",
     updatedAt: new Date().toISOString(),
   };
-  cachedWeather = { data: fallback, fetchedAt: Date.now() };
+  weatherCache.set(key, { data: fallback, fetchedAt: Date.now() });
   return fallback;
+}
+
+export async function fetchLiveAhmedabadWeather(): Promise<LiveWeatherSnapshot> {
+  return fetchLiveWeather(AHMEDABAD_CENTER.lat, AHMEDABAD_CENTER.lng);
 }
 
 // OpenSearch Geo + Keyword Search
@@ -1141,31 +1442,25 @@ export async function verifySpotWithAws(params: {
     ? "Auto-detected from Photo EXIF GPS"
     : "Auto-detected from Pin & Street Corridor";
 
-  const distFromAhmedabad = haversineKm(
-    AHMEDABAD_CENTER.lat,
-    AHMEDABAD_CENTER.lng,
-    targetLat,
-    targetLng
-  );
   const nearestPlace = findNearestPlace(
     targetLat,
     targetLng,
     db.places.filter((p) => p.verified)
   );
 
-  // 1. Geospatial corridor check (Ahmedabad + Gujarat serviceable pilot area)
-  const inAhmedabadPilot = distFromAhmedabad <= 45;
-  const inGujaratBounds =
-    targetLat >= 20.1 &&
-    targetLat <= 24.7 &&
-    targetLng >= 68.1 &&
-    targetLng <= 74.4;
-  const locationGenuine = inAhmedabadPilot || inGujaratBounds;
+  // 1. Global coordinate validity check (supports relief pins worldwide)
+  const locationGenuine =
+    Number.isFinite(targetLat) &&
+    Number.isFinite(targetLng) &&
+    Math.abs(targetLat) <= 90 &&
+    Math.abs(targetLng) <= 180 &&
+    (Math.abs(targetLat) > 0.0001 || Math.abs(targetLng) > 0.0001);
 
-  // 2. Auto-detect street/landmark name via reverse geocoding + hub proximity
-  const hubFallback = nearestPlace
-    ? `Near ${nearestPlace.item.name}, ${nearestPlace.item.area}`
-    : "Ahmedabad Relief Corridor";
+  // 2. Auto-detect street/landmark name via global Nominatim reverse geocoding
+  const hubFallback =
+    nearestPlace && nearestPlace.distanceKm <= 45
+      ? `Near ${nearestPlace.item.name}, ${nearestPlace.item.area}`
+      : `Relief Zone (${targetLat.toFixed(3)}, ${targetLng.toFixed(3)})`;
   const detectedArea =
     (await reverseGeocodeArea(targetLat, targetLng, hubFallback)) ||
     params.approxArea?.trim() ||
@@ -1257,13 +1552,11 @@ export async function verifySpotWithAws(params: {
       multiPhotoConsistent: true,
       markAsHelpNeededArea: false,
       confidence: 92,
-      suggestedAreaName: detectedArea || "Outside Service Zone",
+      suggestedAreaName: detectedArea || "Invalid Coordinates",
       detectedLat: targetLat,
       detectedLng: targetLng,
       locationDetectionSource,
-      reason: `Detected coordinates are ${distFromAhmedabad.toFixed(
-        0
-      )} km outside our Ahmedabad & Gujarat winter relief zone.`,
+      reason: "Invalid GPS coordinates provided. Please tap a real map spot or enable GPS.",
       engineUsed: "AWS Strands Multi-Image Verification Agent (Local)",
     };
   }

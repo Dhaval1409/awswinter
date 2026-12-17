@@ -63,6 +63,10 @@ interface AppState {
   refreshAuthStatus: () => Promise<void>;
   refreshLiveWeather: () => Promise<void>;
   setUserCoords: (coords: { lat: number; lng: number } | null) => void;
+  syncGlobalLocation: (coords: { lat: number; lng: number }) => Promise<void>;
+  searchGlobalCity: (
+    query: string
+  ) => Promise<{ center: { lat: number; lng: number }; cityLabel: string } | null>;
   refreshState: () => Promise<void>;
   claimBundle: (
     bundleId: string,
@@ -137,7 +141,11 @@ export const useAppStore = create<AppState>()(
 
       refreshLiveWeather: async () => {
         try {
-          const liveWeather = await reliefApi.fetchLiveWeather();
+          const coords = get().userCoords;
+          const liveWeather = await reliefApi.fetchLiveWeather(
+            coords?.lat,
+            coords?.lng
+          );
           set({ liveWeather });
         } catch {
           // ignore offline
@@ -211,14 +219,57 @@ export const useAppStore = create<AppState>()(
 
       setUserCoords: (coords) => set({ userCoords: coords }),
 
+      syncGlobalLocation: async (coords) => {
+        set({ userCoords: coords });
+        try {
+          const [liveWeather, nearby] = await Promise.all([
+            reliefApi.fetchLiveWeather(coords.lat, coords.lng),
+            reliefApi.fetchNearbyPlaces({ lat: coords.lat, lng: coords.lng }),
+          ]);
+          const existing = get().places;
+          const merged = [...existing];
+          for (const p of nearby.places) {
+            if (!merged.some((e) => e.id === p.id)) {
+              merged.push(p);
+            }
+          }
+          set({ liveWeather, places: merged });
+        } catch {
+          // ignore offline
+        }
+      },
+
+      searchGlobalCity: async (query) => {
+        try {
+          const nearby = await reliefApi.fetchNearbyPlaces({ query });
+          set({ userCoords: nearby.center });
+          const liveWeather = await reliefApi
+            .fetchLiveWeather(nearby.center.lat, nearby.center.lng)
+            .catch(() => get().liveWeather);
+          const existing = get().places;
+          const merged = [...existing];
+          for (const p of nearby.places) {
+            if (!merged.some((e) => e.id === p.id)) {
+              merged.push(p);
+            }
+          }
+          set({ liveWeather, places: merged });
+          return { center: nearby.center, cityLabel: nearby.cityLabel };
+        } catch {
+          return null;
+        }
+      },
+
       refreshState: async () => {
-        const { role } = get();
+        const { role, userCoords } = get();
         set({ loading: true });
         try {
           const [snapshot, authStatus, liveWeather] = await Promise.all([
             reliefApi.fetchState(role),
             reliefApi.getAuthStatus().catch(() => get().authStatus),
-            reliefApi.fetchLiveWeather().catch(() => get().liveWeather),
+            reliefApi
+              .fetchLiveWeather(userCoords?.lat, userCoords?.lng)
+              .catch(() => get().liveWeather),
           ]);
           set({
             ...snapshot,

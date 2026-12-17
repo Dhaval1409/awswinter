@@ -53,15 +53,16 @@ export function ReportFormPage() {
     currentUserId,
     setRole,
     reports,
+    userCoords,
+    syncGlobalLocation,
     addReport,
     queueOfflineReport,
   } = useAppStore();
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [pinCoords, setPinCoords] = useState<{ lat: number; lng: number }>({
-    lat: 23.0285,
-    lng: 72.589,
-  });
+  const [pinCoords, setPinCoords] = useState<{ lat: number; lng: number }>(
+    () => userCoords || { lat: 23.0285, lng: 72.589 }
+  );
   const [detectedArea, setDetectedArea] = useState<string>("");
   const [manualAreaOverride, setManualAreaOverride] = useState<boolean>(false);
   const [peopleCount, setPeopleCount] = useState(2);
@@ -161,6 +162,7 @@ export function ReportFormPage() {
         };
         setPinCoords(nextCoords);
         setAiResult(null);
+        void syncGlobalLocation(nextCoords);
         toast.success("Pin moved to your GPS location.");
         if (photos.length >= 2) {
           void runAiVerification(photos, nextCoords);
@@ -267,7 +269,7 @@ export function ReportFormPage() {
         (manualAreaOverride && detectedArea.trim()) ||
         verification.suggestedAreaName ||
         detectedArea.trim() ||
-        "Ahmedabad Relief Zone";
+        "Detected Street Zone";
 
       const payload = {
         lat: verification.detectedLat ?? pinCoords.lat,
@@ -894,7 +896,7 @@ export function ReportFormPage() {
               />
             ) : (
               <div className="text-base font-bold">
-                {detectedArea || aiResult?.suggestedAreaName || "Ahmedabad Relief Zone"}
+                {detectedArea || aiResult?.suggestedAreaName || "Detected Street Zone"}
               </div>
             )}
             <div className="text-[11px] font-mono text-[var(--ink-soft)]">

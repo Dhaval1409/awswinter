@@ -115,9 +115,38 @@ export const reliefApi = {
     return (await res.json()) as AuthSessionResponse;
   },
 
-  fetchLiveWeather: async (): Promise<LiveWeatherSnapshot> => {
-    const res = await fetch("/api/weather/live");
+  fetchLiveWeather: async (lat?: number, lng?: number): Promise<LiveWeatherSnapshot> => {
+    const qs =
+      lat !== undefined && lng !== undefined
+        ? `?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`
+        : "";
+    const res = await fetch(`/api/weather/live${qs}`);
     return (await res.json()) as LiveWeatherSnapshot;
+  },
+
+  fetchNearbyPlaces: async (params: {
+    lat?: number;
+    lng?: number;
+    query?: string;
+  }): Promise<{
+    center: { lat: number; lng: number };
+    cityLabel: string;
+    places: Place[];
+  }> => {
+    const sp = new URLSearchParams();
+    if (params.lat !== undefined && params.lng !== undefined) {
+      sp.set("lat", String(params.lat));
+      sp.set("lng", String(params.lng));
+    }
+    if (params.query) {
+      sp.set("q", params.query);
+    }
+    const res = await fetch(`/api/places/nearby?${sp.toString()}`);
+    return (await res.json()) as {
+      center: { lat: number; lng: number };
+      cityLabel: string;
+      places: Place[];
+    };
   },
 
   fetchState: (role: Role) =>

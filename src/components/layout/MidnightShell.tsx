@@ -76,6 +76,7 @@ export function MidnightShell({ children }: { children: React.ReactNode }) {
     role,
     authStatus,
     offlineReports,
+    liveWeather,
     setRole,
     elevateRole,
     bootstrapAdminPasscode,
@@ -234,7 +235,7 @@ export function MidnightShell({ children }: { children: React.ReactNode }) {
                 Blanket Connect
               </div>
               <div className="text-[11px] text-[var(--ink-soft)] truncate">
-                Ahmedabad Relief
+                {liveWeather?.city ? `${liveWeather.city} Relief` : "Global Relief"}
               </div>
             </div>
           </button>
@@ -363,10 +364,10 @@ export function MidnightShell({ children }: { children: React.ReactNode }) {
 
           <div className="hidden lg:flex items-center gap-2 text-xs text-[var(--ink-soft)]">
             <span className="font-semibold text-[var(--ink)]">
-              Ahmedabad Winter Relief
+              {liveWeather?.city ? `${liveWeather.city} Winter Relief` : "Global Winter Relief"}
             </span>
             <span aria-hidden="true">·</span>
-            <span>Demo data</span>
+            <span>Nearby network</span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">

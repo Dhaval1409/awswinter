@@ -17,9 +17,10 @@ import {
   addReport,
   claimBundleAtomic,
   deleteNeed,
+  discoverNearbyGlobalPlaces,
   evaluateCedarPolicy,
   exportS3Manifest,
-  fetchLiveAhmedabadWeather,
+  fetchLiveWeather,
   getSnapshot,
   markAllNotificationsRead,
   markDelivered,
@@ -365,10 +366,27 @@ async function startServer() {
     res.json({ ok: true, notifications: markAllNotificationsRead() });
   });
 
-  // Strands Agents & Live Weather & SageMaker & OpenSearch & Cedar & S3 endpoints
-  app.get("/api/weather/live", async (_req, res) => {
-    const weather = await fetchLiveAhmedabadWeather();
+  // Strands Agents & Live Weather & Global Nearby Places & SageMaker & OpenSearch
+  app.get("/api/weather/live", async (req, res) => {
+    const lat = req.query.lat !== undefined ? Number(req.query.lat) : undefined;
+    const lng = req.query.lng !== undefined ? Number(req.query.lng) : undefined;
+    const weather = await fetchLiveWeather(
+      Number.isFinite(lat) ? lat : undefined,
+      Number.isFinite(lng) ? lng : undefined
+    );
     res.json(weather);
+  });
+
+  app.get("/api/places/nearby", async (req, res) => {
+    const lat = req.query.lat !== undefined ? Number(req.query.lat) : undefined;
+    const lng = req.query.lng !== undefined ? Number(req.query.lng) : undefined;
+    const q = (req.query.q as string) || undefined;
+    const result = await discoverNearbyGlobalPlaces({
+      lat: Number.isFinite(lat) ? lat : undefined,
+      lng: Number.isFinite(lng) ? lng : undefined,
+      query: q,
+    });
+    res.json(result);
   });
 
   app.post("/api/agent/parse-donation", (req, res) => {

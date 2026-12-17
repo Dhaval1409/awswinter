@@ -25,9 +25,24 @@ function AppShell() {
   const refreshState = useAppStore((s) => s.refreshState);
   const tickExpiry = useAppStore((s) => s.tickExpiry);
   const syncOfflineReports = useAppStore((s) => s.syncOfflineReports);
+  const syncGlobalLocation = useAppStore((s) => s.syncGlobalLocation);
 
   useEffect(() => {
     refreshState();
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          void syncGlobalLocation({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+          });
+        },
+        () => {
+          // User denied or unavailable; keep default/stored center
+        },
+        { timeout: 6000, maximumAge: 5 * 60 * 1000 }
+      );
+    }
     if (navigator.onLine) {
       void syncOfflineReports().then((count) => {
         if (count > 0) {

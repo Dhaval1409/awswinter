@@ -65,7 +65,33 @@ export function ColdAlertsPage() {
   const refCoords = userCoords || AHMEDABAD_CENTER;
 
   const sortedAlerts = useMemo(() => {
-    return alerts
+    const localCity = liveWeather?.city;
+    const isAwayFromAhmedabad =
+      Boolean(userCoords) &&
+      haversineKm(
+        refCoords.lat,
+        refCoords.lng,
+        AHMEDABAD_CENTER.lat,
+        AHMEDABAD_CENTER.lng
+      ) > 35;
+
+    const combinedAlerts: ColdAlert[] = [...alerts];
+    if (isAwayFromAhmedabad && liveWeather && localCity) {
+      const localMin = liveWeather.dailyMinC[0] ?? liveWeather.temperatureC;
+      combinedAlerts.unshift({
+        id: `local_${localCity.toLowerCase().replace(/\s+/g, "_")}`,
+        area: `${localCity} (Your Area)`,
+        level: localMin <= 6 ? "severe" : localMin <= 12 || liveWeather.fogLikely ? "warning" : "watch",
+        minTempC: localMin,
+        fog: liveWeather.fogLikely,
+        validFrom: new Date(Date.now() - 3600000).toISOString(),
+        validTo: new Date(Date.now() + 18 * 3600000).toISOString(),
+        advice: `Live conditions in ${localCity}: ${liveWeather.temperatureC}°C now (min ${localMin}°C, wind ${liveWeather.windKmh} km/h). Locate verified shelters and warm hubs nearest to your coordinates.`,
+        audience: "general",
+      });
+    }
+
+    return combinedAlerts
       .filter((a) => {
         if (modeTab === "farmers") {
           return a.audience === "farmers" || a.fog || a.minTempC <= 8;
@@ -76,13 +102,11 @@ export function ColdAlertsPage() {
         return true;
       })
       .map((alert) => {
-        const coords = getAlertCoordinates(alert.area);
-        const distanceKm = haversineKm(
-          refCoords.lat,
-          refCoords.lng,
-          coords.lat,
-          coords.lng
-        );
+        const isLocalSynthetic = alert.id.startsWith("local_");
+        const coords = isLocalSynthetic ? refCoords : getAlertCoordinates(alert.area);
+        const distanceKm = isLocalSynthetic
+          ? 0
+          : haversineKm(refCoords.lat, refCoords.lng, coords.lat, coords.lng);
         return {
           alert,
           distanceKm,
@@ -95,7 +119,7 @@ export function ColdAlertsPage() {
         if (sevDiff !== 0) return sevDiff;
         return a.distanceKm - b.distanceKm;
       });
-  }, [alerts, modeTab, refCoords]);
+  }, [alerts, modeTab, refCoords, userCoords, liveWeather]);
 
   const dayPills = useMemo(() => {
     const base = new Date();
@@ -164,7 +188,7 @@ export function ColdAlertsPage() {
 
   const runRiskCheck = async () => {
     const res = await reliefApi.predictColdRisk(
-      "Ahmedabad & Sanand",
+      liveWeather?.city || "Your Area",
       simTemp,
       simFog,
       role
@@ -181,7 +205,7 @@ export function ColdAlertsPage() {
           </h1>
           {liveWeather && (
             <p className="text-[11.5px] text-[var(--ink-soft)] tabular-nums">
-              Ahmedabad now:{" "}
+              {liveWeather.city} now:{" "}
               <strong className="text-[var(--ink)] font-bold">
                 {liveWeather.temperatureC}°C
               </strong>{" "}

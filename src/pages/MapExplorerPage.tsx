@@ -55,12 +55,22 @@ const QUICK_CHIPS: {
 export function MapExplorerPage() {
   const { search, navigate } = useRouter();
   const { t } = useLanguage();
-  const { places, stock, needs, reports, userCoords, setUserCoords } = useAppStore();
+  const {
+    places,
+    stock,
+    needs,
+    reports,
+    userCoords,
+    liveWeather,
+    syncGlobalLocation,
+    searchGlobalCity,
+  } = useAppStore();
 
   const urlParams = useMemo(() => new URLSearchParams(search), [search]);
 
   const [quickTab, setQuickTab] = useState("all");
   const [searchQuery, setSearchQuery] = useState(() => urlParams.get("q") || "");
+  const [globalSearching, setGlobalSearching] = useState(false);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [showHelpAreas, setShowHelpAreas] = useState(true);
   const [category, setCategory] = useState<ItemCategory | "all">("all");
@@ -92,24 +102,41 @@ export function MapExplorerPage() {
 
   const handleNearMe = () => {
     if (!navigator.geolocation) {
-      setUserCoords(AHMEDABAD_CENTER);
-      toast.info("Using central Ahmedabad for distances.");
+      toast.info("Using current center for distances.");
       return;
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setUserCoords({
+        void syncGlobalLocation({
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
         });
-        toast.success("Sorted closest to you.");
+        toast.success("Showing shelters & hubs nearest to you.");
       },
       () => {
-        setUserCoords(AHMEDABAD_CENTER);
-        toast.info("Showing distances from central Ahmedabad.");
+        toast.info("Allow location access or search any city globally above.");
       },
       { timeout: 6000 }
     );
+  };
+
+  const handleSearchCityGlobally = async (queryText: string) => {
+    const q = queryText.trim();
+    if (!q) return;
+    setGlobalSearching(true);
+    try {
+      const res = await searchGlobalCity(q);
+      if (res) {
+        setSelectedPlaceId(null);
+        setRouteState(null);
+        setSearchQuery("");
+        toast.success(`Showing relief hubs near ${res.cityLabel}`);
+      } else {
+        toast.error(`Could not locate "${q}". Try a city or landmark name.`);
+      }
+    } finally {
+      setGlobalSearching(false);
+    }
   };
 
   const activeTypes =
@@ -118,7 +145,7 @@ export function MapExplorerPage() {
   const filteredPlaces = useMemo(() => {
     const verified = places.filter((p) => p.verified);
 
-    return verified
+    const mapped = verified
       .filter((p) => {
         if (activeTypes && !activeTypes.includes(p.type)) return false;
         if (searchQuery.trim()) {
@@ -167,6 +194,10 @@ export function MapExplorerPage() {
         ),
       }))
       .sort((a, b) => a.distanceKm - b.distanceKm);
+
+    // When user is outside Ahmedabad and nearby OSM hubs exist, show nearby regional places first
+    const localNearby = mapped.filter((item) => item.distanceKm <= 80);
+    return localNearby.length > 0 ? localNearby : mapped;
   }, [
     places,
     stock,
@@ -211,10 +242,24 @@ export function MapExplorerPage() {
       return (
         <EmptyState
           icon={<BedDouble className="w-5 h-5" strokeWidth={1.75} />}
-          title="No places match"
-          description="Try clearing a filter or searching another Ahmedabad area."
-          ctaLabel="Show All Places"
+          title="No places match here"
+          description={
+            searchQuery.trim()
+              ? `Search "${searchQuery.trim()}" globally to load nearby shelters & hospitals there.`
+              : "Try clearing a filter or locating shelters near your city."
+          }
+          ctaLabel={
+            searchQuery.trim()
+              ? globalSearching
+                ? "Searching city..."
+                : `Search "${searchQuery.trim()}" globally`
+              : "Show All Places"
+          }
           onCta={() => {
+            if (searchQuery.trim()) {
+              void handleSearchCityGlobally(searchQuery);
+              return;
+            }
             setQuickTab("all");
             setSearchQuery("");
             setCategory("all");
@@ -300,6 +345,7 @@ export function MapExplorerPage() {
       <ReliefLeafletMap
         places={filteredPlaces.map((f) => f.place)}
         reports={reports}
+        center={refCoords}
         showHelpNeededAreas={showHelpAreas}
         selectedPlaceId={selectedPlaceId}
         routeCoords={routeState?.coords}
@@ -318,7 +364,13 @@ export function MapExplorerPage() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search area or shelter..."
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && filteredPlaces.length === 0 && searchQuery.trim()) {
+                  e.preventDefault();
+                  void handleSearchCityGlobally(searchQuery);
+                }
+              }}
+              placeholder="Search city, area or shelter..."
               className="flex-1 min-w-0 bg-transparent text-[13px] font-medium text-[var(--ink)] placeholder:text-[var(--ink-soft)] focus:outline-none"
             />
             <button
@@ -430,7 +482,7 @@ export function MapExplorerPage() {
               </button>
               <a
                 href={`https://wa.me/?text=${encodeURIComponent(
-                  `Ahmedabad Winter Relief: ${selectedPlace.name} (${selectedPlace.area}). Beds open: ${selectedPlace.bedsAvailable ?? "Check"}. Location: https://maps.google.com/?q=${selectedPlace.lat},${selectedPlace.lng}`
+                  `${liveWeather?.city || "Winter"} Relief: ${selectedPlace.name} (${selectedPlace.area}). Beds open: ${selectedPlace.bedsAvailable ?? "Check"}. Location: https://maps.google.com/?q=${selectedPlace.lat},${selectedPlace.lng}`
                 )}`}
                 target="_blank"
                 rel="noreferrer"
@@ -472,7 +524,7 @@ export function MapExplorerPage() {
             </button>
             <a
               href={`https://wa.me/?text=${encodeURIComponent(
-                `Ahmedabad Winter Relief: ${selectedPlace.name} (${selectedPlace.area}). Location: https://maps.google.com/?q=${selectedPlace.lat},${selectedPlace.lng}`
+                `${liveWeather?.city || "Winter"} Relief: ${selectedPlace.name} (${selectedPlace.area}). Location: https://maps.google.com/?q=${selectedPlace.lat},${selectedPlace.lng}`
               )}`}
               target="_blank"
               rel="noreferrer"
