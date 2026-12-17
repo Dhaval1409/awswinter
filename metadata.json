@@ -1,0 +1,6 @@
+{
+  "name": "Blanket & Clothing Connect",
+  "description": "Winter relief coordination platform connecting donors, volunteers, verified night shelters, and NGOs in Ahmedabad with AWS-backed atomic bundle claiming, Spot & Pin cold-exposure reporting, and cold-wave alerts.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

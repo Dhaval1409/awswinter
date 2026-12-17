@@ -1,0 +1,544 @@
+# Blanket & Clothing Connect (Frontend-Only Prototype)
+
+_Winter relief platform: blankets and clothing matching, verified shelters, cold-exposure reporting and cold-wave alerts._
+
+> Instruction for the coding agent: build **only the frontend** using **Next.js**. All data is **static / in-memory mock data**. Do NOT build a backend, database, or call any real API or paid service. A backend (AWS) will be added later; Section 14 is only an idea so the code is written in a way that is easy to migrate.
+
+---
+
+## 1. Project Summary
+
+Winter mein shelters, NGOs aur donation centres ke paas blankets aur jackets ki kami hoti hai, jabki donors aur volunteers ke paas help karne ka tareeka nahi hota. **Blanket & Clothing Connect** ek web app hai jo donors, volunteers, NGOs aur shelters ko ek jagah jodta hai.
+
+Users:
+- Map par nearby **verified** shelters, donation centres aur NGOs dekh sakte hain.
+- Har collection point par available blankets, jackets, sweaters ka stock dekh sakte hain.
+- Shelters ki **demands/needs** (priority ke saath) dekh sakte hain.
+- Donors "main itna de sakta hoon" post kar sakte hain.
+- Volunteers bundles **claim** kar sakte hain, aur ek bundle ek hi volunteer claim kar paaye.
+
+**Is prototype ka goal:** poora UI aur user flow chale, claim ka race condition demo (simulation) ho, aur code clean ho taaki baad mein backend jod sakein.
+
+**City:** Ahmedabad, Gujarat, India (seed data isi city ka hai).
+
+---
+
+## 1A. Problem & Research (Why This Project)
+
+### Problem statement
+Winter mein har saal bahut se log thand (cold wave / hypothermia) aur uske kaaran badhne wali dil/saans ki bimariyon se jaan gawate hain. Sabse zyada risk: **beghar log, buzurg, aur dil ya saans ke mareez**. Madad karne wale log (donors, volunteers, NGOs) hain, lekin unke beech **jankari aur coordination ka gap** hai: kahan zarurat hai, kahan stock hai, kaun si jagah verified hai, aur kaun kya le ja raha hai.
+
+### Key numbers (research notes)
+> Ye figures meri (user ki) research se hain. **Pitch/README mein use karne se pehle original source (NCRB report, Lancet study) khud verify karo** aur source link saath likho. App ke andar inhe "approximate" label ke saath dikhao.
+
+- India: NCRB ke pichhle saalon ke aakdon ke hisaab se lagbhag **700 se 1,000** log har saal thand/cold wave se marte hain. Zyada prabhavit: UP, Bihar, Punjab, Haryana, Rajasthan. Asli sankhya zyada ho sakti hai (thand se hui bimariyan alag category mein ginti hain).
+- Duniya: Lancet ki study ke mutabik lagbhag **4 se 4.5 million** log har saal thand se judi wajahon se marte hain (heart attack, stroke, saans ki bimariyan sahit).
+
+### Log itni thand mein bahar kyu rehte hain (root causes) -> feature mapping
+
+| Root cause | Hamari feature jo help kare |
+|---|---|
+| Homelessness (footpath, flyover, station ke bahar) | Verified night shelter finder + bed availability + **Spot & Pin** report |
+| Rozi-roti ki majboori (dihadi mazdoor, rickshaw, guard, safai karamchari, doodh/akhbar delivery) | Blanket/jacket distribution, **Cold alerts** (kab sabse khatarnak), "outreach route" suggestion |
+| Kheti-baadi (raat ko sinchai, aawara pashu) | **Farmers mode**: night temperature/fog alert + nearby community centre/panchayat bhawan (bonfire/rukne ki jagah) |
+| Rain basera ki kami ya jankari na hona | Map par verified shelters, beds available, transport info, "Open now" |
+| Aspatal ke bahar mareezon ke parivar ka intezar | Hospital pins + nearby shelter/community centre suggestion, blanket needs "hospital outreach" tag |
+
+### Design principle (important)
+Beghar logon ke paas aksar smartphone nahi hota. Isliye **app ke users = aam nagrik (reporters/donors), volunteers, NGOs, admin**. Beneficiary khud app use nahi karega; wo report ke zariye ya shelter ke zariye connect hoga.
+
+### MVP choice
+Pehle sirf **ek city (Ahmedabad)** aur 2-3 NGOs ke saath test karne layak banao. Bada app baad mein. (Prototype mein sab static hai.)
+
+---
+
+## 2. Tech Stack (Frontend Only)
+
+| Area | Choice |
+|---|---|
+| Framework | Next.js (App Router) + TypeScript |
+| Styling | Tailwind CSS |
+| Map | `react-leaflet` + Leaflet + OpenStreetMap tiles (free, no API key) |
+| State | Zustand (global store) |
+| Persistence | `localStorage` (sirf demo state save karne ke liye, optional) |
+| Icons | `lucide-react` |
+| Toasts | `sonner` ya `react-hot-toast` |
+| Forms | simple controlled inputs (zod optional) |
+| Date | `date-fns` |
+
+Rules:
+- Koi API key mat maango. Koi `.env` required nahi.
+- Leaflet ko Next.js mein **dynamic import with `ssr: false`** se load karo (window error se bachne ke liye).
+- Pure frontend: koi `app/api` route nahi, koi server action nahi (sab client-side).
+
+---
+
+## 3. User Roles (Mock Login)
+
+Real auth nahi hai. Navbar mein ek **Role Switcher** dropdown rakho jisse demo mein role badal sakein. Selected role Zustand store mein rakho.
+
+| Role | Kya kar sakta hai |
+|---|---|
+| **Visitor** | Map, places, stock sirf dekh sakta hai |
+| **Donor / Citizen** | Donation post kar sakta hai (item, qty, pickup area), aur **Spot & Pin** se thand mein bahar bethe vyakti ko report kar sakta hai |
+| **Volunteer** | Bundles claim kar sakta hai, apne claims dekhta hai, pickup complete mark karta hai, aur open reports par **respond** kar sakta hai |
+| **NGO / Shelter** | Apni needs add/update karta hai, apna stock aur **bed availability** update karta hai, reports accept/resolve karta hai |
+| **Admin** | Pending places ko verify/reject karta hai |
+
+Mock users (switcher ke saath fixed names): `Donor: Riya Shah`, `Volunteer: Karan Patel`, `Volunteer 2: Meera Joshi` (race demo ke liye), `NGO: Smit Foundation`, `Admin: Admin`.
+
+---
+
+## 4. Pages / Routes
+
+| Route | Page | Description |
+|---|---|---|
+| `/` | Home / Landing | Hero, impact stats (static numbers), "How it works" 3 steps, CTA buttons |
+| `/map` | Map Explorer | Full-screen map + filters + side list |
+| `/places/[id]` | Place Details | Info, stock table, needs list, contact, verified badge |
+| `/needs` | Shelter Needs Board | Saari open needs, priority aur filter ke saath |
+| `/donate` | Donor Form | Naya donation post karne ka form + nearest collection point suggestion |
+| `/bundles` | Available Bundles | Volunteers ke liye claimable bundles ki list |
+| `/my-claims` | My Claims | Volunteer ke active/completed claims, countdown timer |
+| `/ngo` | NGO Dashboard | Apni needs manage karo (add/edit/mark fulfilled) |
+| `/admin` | Admin Panel | Pending verification queue |
+| `/report` | Spot & Pin | Thand mein bahar bethe vyakti ko report karne ka form (map par pin) |
+| `/reports` | Reports Board | NGOs/volunteers ke liye open reports, status flow |
+| `/alerts` | Cold Wave Alerts | Static cold-wave/fog alerts, area-wise risk, farmers mode |
+
+Shared: `Navbar` (logo, links, role switcher), `Footer`, `NotificationBell` (mock alerts).
+
+---
+
+## 5. Data Models (TypeScript)
+
+Sab types `src/types/index.ts` mein rakho.
+
+```ts
+export type Role = "visitor" | "donor" | "volunteer" | "ngo" | "admin";
+
+export type PlaceType = "shelter" | "ngo" | "collection_point" | "hospital" | "community_center";
+
+export interface Place {
+  id: string;
+  type: PlaceType;
+  name: string;
+  area: string;            // e.g. "Navrangpura"
+  address: string;
+  lat: number;
+  lng: number;
+  verified: boolean;       // false => admin approval pending
+  contactPhone?: string;
+  hours: string;           // e.g. "Mon-Sat, 9 AM - 7 PM"
+  description?: string;
+  bedsTotal?: number;          // shelters only
+  bedsAvailable?: number;      // shelters only (NGO updates this)
+  transportAvailable?: boolean; // shelter can pick up people
+  hasBonfireOrWarmSpace?: boolean; // community_center (farmers mode)
+}
+
+export type ItemCategory = "blanket" | "jacket" | "sweater" | "socks" | "shawl";
+export type AgeGroup = "adult" | "kids" | "any";
+
+export interface StockItem {
+  id: string;
+  placeId: string;
+  category: ItemCategory;
+  ageGroup: AgeGroup;
+  quantity: number;
+}
+
+export type Priority = "urgent" | "high" | "normal";
+
+export interface Need {
+  id: string;
+  placeId: string;        // the shelter that needs items
+  category: ItemCategory;
+  ageGroup: AgeGroup;
+  quantityNeeded: number;
+  quantityFulfilled: number;
+  priority: Priority;
+  createdAt: string;      // ISO
+  note?: string;
+}
+
+export type BundleStatus = "available" | "claimed" | "picked_up" | "delivered" | "expired";
+
+export interface Bundle {
+  id: string;
+  donorName: string;
+  pickupPlaceId: string;   // collection point where it is kept
+  items: { category: ItemCategory; ageGroup: AgeGroup; quantity: number }[];
+  status: BundleStatus;
+  claimedBy?: string;      // volunteer id
+  claimedAt?: string;      // ISO
+  claimExpiresAt?: string; // ISO (claimedAt + 3 hours)
+  targetNeedId?: string;   // which shelter need it will go to
+  version: number;         // incremented on every change (for future optimistic locking)
+}
+
+export type ReportStatus = "open" | "accepted" | "help_on_the_way" | "resolved";
+
+// Spot & Pin: thand mein bahar bethe vyakti ki report
+export interface Report {
+  id: string;
+  lat: number;                 // exact location sirf verified NGO/volunteer/admin ko dikhe
+  lng: number;
+  approxArea: string;          // public view mein sirf area (e.g. "Near Kalupur Station")
+  peopleCount: number;
+  hasChildOrElderly: boolean;
+  needsMedicalHelp: boolean;   // true => "possible hypothermia" flag
+  needs: ItemCategory[];       // blanket, jacket, ...
+  note?: string;
+  reportedBy: string;
+  createdAt: string;           // ISO
+  status: ReportStatus;
+  acceptedBy?: string;         // NGO or volunteer id
+}
+
+export type AlertLevel = "watch" | "warning" | "severe";
+
+// Static cold-wave / fog alert (future: IMD data)
+export interface ColdAlert {
+  id: string;
+  area: string;                // "Ahmedabad", "Kutch", "Banaskantha"
+  level: AlertLevel;
+  minTempC: number;
+  fog: boolean;
+  validFrom: string;           // ISO
+  validTo: string;             // ISO
+  advice: string;              // short human-readable advice
+  audience: "general" | "farmers" | "ngo";
+}
+
+export interface AppNotification {
+  id: string;
+  message: string;
+  createdAt: string;
+  read: boolean;
+  type: "claim" | "need_change" | "verification" | "report" | "cold_alert" | "info";
+}
+```
+
+---
+
+## 6. Seed Data (Static)
+
+Folder: `src/data/`. Files: `places.ts`, `stock.ts`, `needs.ts`, `bundles.ts`, `users.ts`.
+
+### Places (Ahmedabad)
+
+Ye real organisations ke naam par based **demo data** hai. Coordinates **approximate** hain (sirf practice ke liye); type, hours aur contact demo ke liye assumed hain. Real verification claim mat dikhao, UI mein "Demo data" ka chhota label rakho.
+
+| id | name | type | area | lat | lng | verified | hours |
+|---|---|---|---|---|---|---|---|
+| p1 | Urban Homeless Shelter (Andazan Mandal / GRGVS) | shelter | Vastrapur | 23.0300 | 72.5280 | true | Mon-Sun, 10 AM - 5 PM |
+| p2 | Helps Foundation | collection_point | Naranpura | 23.0560 | 72.5560 | true | Mon-Sun, 9 AM - 6 PM |
+| p3 | Shaksham Foundation | ngo | Navrangpura | 23.0395 | 72.5600 | true | Tue-Sat, 11 AM - 5:30 PM |
+| p4 | Friends Care Foundation | collection_point | Ashram Road | 23.0380 | 72.5700 | true | Mon-Sat, 9:30 AM - 7 PM |
+| p5 | Smit Foundation | shelter | Shahibaug | 23.0600 | 72.5900 | true | Open 24 hours |
+| p6 | Shree Saya Foundation | ngo | Navrangpura | 23.0330 | 72.5580 | true | Mon-Fri 9 AM - 9 PM, Sat 9 AM - 3 PM |
+| p7 | Snehshilp Foundation | ngo | Bodakdev | 23.0420 | 72.5100 | true | Mon-Sat, 11 AM - 7 PM |
+| p8 | Shree Vasuki Charitable Trust | shelter | Naranpura | 23.0620 | 72.5530 | true | Mon 9-5, Tue-Sun 9-6 |
+| p9 | From Factory (bedding store drop-off) | collection_point | Navrangpura | 23.0340 | 72.5590 | true | Mon-Sat 12:30-7:30 PM, Sun 3-5:30 PM |
+| p10 | New Riverfront Night Shelter (demo) | shelter | Riverfront | 23.0270 | 72.5710 | **false** | Open 24 hours |
+
+`p10` unverified rakho taaki Admin panel mein approve karne ka flow demo ho sake. Unverified places map par **nahi** dikhne chahiye (sirf admin ko pending queue mein).
+
+### Stock, Needs, Bundles
+- Har collection point/NGO ke liye 2-4 `StockItem` rows (quantities 5-80).
+- Har shelter ke liye 1-3 `Need` rows. Kam se kam 2 `urgent` hon (jaise "30 kids jackets" at Smit Foundation).
+- 8-10 `Bundle` rows, zyadatar `available`, 1-2 `claimed`, 1 `delivered`.
+- Bundles alag-alag collection points par rakho taaki "nearest bundle" sort kaam kare.
+
+### Reports, Alerts, Beds, extra places
+- Extra places: **1 hospital** (`Civil Hospital Ahmedabad`, approx lat 23.0510, lng 72.6030, type `hospital`, verified) aur **1-2 community centres** (type `community_center`, `hasBonfireOrWarmSpace: true`; ek Ahmedabad ke bahar rural area ka demo jaisa "Gram Panchayat Bhawan (demo)"). Coordinates approximate hain.
+- Shelters par `bedsTotal`, `bedsAvailable`, `transportAvailable` bharo (jaise p5 Smit Foundation: 40 total, 3 available; p1: 25 total, 12 available). Kam se kam ek shelter `bedsAvailable: 0` rakho ("Full" badge dikhane ke liye).
+- **Reports:** 5 demo reports (2 open, 1 accepted, 1 help_on_the_way, 1 resolved). Ek report `needsMedicalHelp: true`, ek `hasChildOrElderly: true`. Locations sirf demo, kisi real insaan se related nahi.
+- **Cold alerts:** 4 static alerts (Ahmedabad `warning` min 8 C + fog, Kutch `severe` min 4 C, Banaskantha `watch` for `farmers` audience, ek `ngo` audience ka "tonight distribution advisory").
+
+---
+
+## 7. Features in Detail
+
+### 7.1 Map Explorer (`/map`)
+- Leaflet map, center Ahmedabad (`23.0225, 72.5714`), zoom 12.
+- Colour-coded markers: shelter = red, NGO = blue, collection point = green. Custom divIcon use karo.
+- Sirf `verified === true` places dikhao.
+- Marker popup: name, type badge, hours, "View details" button, top need ya stock ka summary.
+- Filter bar: type (multi-select chips), item category, "Open now" toggle, "Urgent needs only" toggle.
+- Side panel (desktop) / bottom sheet (mobile): filtered list. List item hover/click karne par map us marker par fly-to kare.
+- "Near me" button: browser geolocation use karo; permission deny ho to Ahmedabad center par fallback. Distance (Haversine formula) list mein dikhao aur "nearest first" sort option do.
+
+### 7.2 Place Details (`/places/[id]`)
+- Header: name, type badge, **Verified** badge (green check) ya "Pending" badge.
+- Info: address, hours, contact, "Open now / Closed" status (hours string parse karne ki jagah `openHours` structure ya simple helper use karo).
+- Stock table (category, age group, qty).
+- Needs list with progress bar (`fulfilled / needed`) aur priority badge.
+- Related bundles available at this place.
+- Mini map.
+
+### 7.3 Needs Board (`/needs`)
+- Card grid: shelter name, item, progress bar, priority badge (urgent = red pulse).
+- Filters: priority, category, age group, area. Sort: urgent first / newest / nearest.
+- "I can help" button -> `/donate` par prefilled item aur target need ke saath.
+
+### 7.4 Donate (`/donate`) (Donor)
+- Form: item category, age group, quantity, condition (new/good/used), pickup area, note.
+- Multiple items add karne ka option (+ Add another item).
+- Submit par **nearest collection point suggestion** dikhao (Haversine se, user area ke center coordinates ya geolocation se) aur ek confirmation screen: "Bundle created".
+- Bundle Zustand store mein `available` status ke saath jud jaye.
+- Optional "Smart text" box: user free text likhe ("5 blankets and 3 kids jackets"), simple regex parser structured items bana de (mock AI; baad mein Bedrock se replace hoga).
+
+### 7.5 Bundles & Claim (`/bundles`) (Volunteer)
+- List/cards: items, pickup place, distance, status badge.
+- **Claim** button: sirf volunteer role ko enable.
+- Claim logic (store action `claimBundle(bundleId, volunteerId)`):
+  1. Bundle ko dobara read karo, agar `status !== "available"` ho to fail karo ("Already claimed by someone else") aur nearest next available bundle suggest karo.
+  2. Warna `status = "claimed"`, `claimedBy`, `claimedAt`, `claimExpiresAt = now + 3h`, `version += 1`.
+- **Race-condition demo mode** (important):
+  - Page par ek "Simulate two volunteers claiming at once" button rakho.
+  - Click par Karan aur Meera ke claims `Promise.all` se ~same time par fire karo (random 0-50 ms delay). Pehla jeete, doosre ko "already claimed" toast mile. Result ek chhote log panel mein dikhao (who won, timestamps).
+  - Ye is project ka hero demo hai, isse polished banao.
+- Claim expiry: claimed bundle par countdown timer. Time khatam hone par status wapas `available`. (Demo ke liye env-free ek "Fast-forward 3 hours" dev button rakho.)
+
+### 7.6 My Claims (`/my-claims`)
+- Active claims, countdown, pickup place ka address aur "Open in Maps" link (`https://www.google.com/maps/dir/?api=1&destination=lat,lng`).
+- Buttons: "Mark picked up", "Mark delivered" (delivered par target need ka `quantityFulfilled` badhe), "Cancel claim" (bundle available ho jaye).
+- Target shelter select karne ka dropdown (urgent needs pehle).
+
+### 7.7 NGO Dashboard (`/ngo`)
+- Apni place choose (mock logged-in NGO ki place).
+- Needs CRUD: add, edit quantity/priority, mark fulfilled, delete.
+- **Needs change mid-route simulation:** "Mark need as urgent / fulfilled" karne par agar koi volunteer ka claim us need se linked hai to us volunteer ke liye notification: "Smit Foundation ki need update hui, reassign suggest: Shree Vasuki Trust." Ye `AppNotification` ke through dikhao.
+
+### 7.8 Admin Panel (`/admin`)
+- Pending places ki list (`verified === false`) with Approve / Reject.
+- Approve par place map par dikhne lage aur notification aaye.
+- Simple stats: total places, verified, open needs, active claims.
+
+### 7.9 Notifications
+- Navbar mein bell icon, unread count badge, dropdown list.
+- Events: claim success, claim expired, need changed, place verified.
+
+### 7.10 Spot & Pin Report (`/report`) (Citizen / Donor)
+- Map par tap karke pin lagao (ya "Use my location"). Pin draggable ho.
+- Form: kitne log (stepper), bacha/buzurg hai? (toggle), "Haalat kharab / hypothermia ke lakshan?" (toggle: kaanpna, behoshi, bolne mein dikkat), zarurat (blanket/jacket/shelter), optional note.
+- Submit par report `open` status mein bane aur confirmation screen par **"Agar emergency hai to turant call karein: 108 / 112"** ka bada button dikhe (`tel:` link, call se pehle confirm dialog).
+- **Privacy rule:** public/visitor/donor ko sirf `approxArea` dikhe. Exact pin sirf Volunteer, NGO aur Admin role ko dikhe. Reporter ka naam aur number public list mein na aaye.
+- Duplicate guard (UI level): 100 m ke andar ki open report par warning: "Aas-paas ek report already hai."
+
+### 7.11 Reports Board (`/reports`) (Volunteer / NGO)
+- List + map toggle. Sort: medical help pehle, phir bacha/buzurg, phir newest. Distance dikhao.
+- Status flow: `open -> accepted -> help_on_the_way -> resolved`. Sirf ek hi respondent accept kar sake (claim wali same logic, "already accepted by X" toast).
+- Accept karne par suggestion: nearest shelter with `bedsAvailable > 0` aur nearest blanket bundle.
+- Resolve par short note (kya diya / kahan le gaye).
+
+### 7.12 SOS Button (global)
+- Navbar/floating button "SOS". Click par modal: **108 (Ambulance)**, **112 (Emergency)**, aur nearest NGO ka contact (static).
+- Prototype mein koi real dispatch nahi. Sirf `tel:` links aur "Create urgent report" shortcut. Demo mein asli number par call na ho, isliye call se pehle confirm dialog rakho.
+- Modal mein disclaimer: "Ye app emergency service ka replacement nahi hai."
+
+### 7.13 Cold Wave Alerts (`/alerts`)
+- Static alerts ki cards: area, level badge (watch = yellow, warning = orange, severe = red), min temp, fog icon, validity, advice.
+- Filter by audience (General / Farmers / NGO). Ahmedabad/Gujarat ke areas pehle.
+- "Preparedness" box: severe alert ho to NGOs ke liye checklist ("kitne blankets chahiye vs stock") jo static stock se compute ho.
+- Future: IMD data (Section 14).
+
+### 7.14 Farmers Mode (toggle on `/alerts`)
+- Toggle ON karne par: night temperature drop aur fog alerts, aur nearby `community_center` (bonfire/rukne ki jagah) list/map.
+- Simple tips card (Hindi/English): raat ko sinchai se pehle garam kapde, akele na jao, mobile charged rakho.
+
+### 7.15 Shelter Finder with Beds
+- Map/list par shelter pins par "Beds: 3/40" badge, `Full` ho to grey. "Transport available" icon.
+- Filter: "Beds available now", "Transport available", "Open now".
+- Hospital pins par "Nearby shelter/community centre" suggestion (hospital ke bahar rukne wale parivaron ke liye).
+
+---
+
+## 8. State Management
+
+`src/store/useAppStore.ts` (Zustand):
+
+```ts
+interface AppState {
+  role: Role;
+  currentUserId: string;
+  places: Place[];
+  stock: StockItem[];
+  needs: Need[];
+  bundles: Bundle[];
+  notifications: AppNotification[];
+  reports: Report[];
+  alerts: ColdAlert[];
+
+  setRole: (role: Role, userId: string) => void;
+  claimBundle: (bundleId: string, volunteerId: string) => { ok: boolean; reason?: string; suggestion?: Bundle };
+  releaseClaim: (bundleId: string) => void;
+  markPickedUp: (bundleId: string) => void;
+  markDelivered: (bundleId: string, needId: string) => void;
+  addBundle: (b: Omit<Bundle, "id" | "version" | "status">) => void;
+  upsertNeed: (n: Need) => void;
+  verifyPlace: (placeId: string, approve: boolean) => void;
+  tickExpiry: () => void; // checks claimExpiresAt and releases expired claims
+  addReport: (r: Omit<Report, "id" | "createdAt" | "status">) => void;
+  acceptReport: (reportId: string, responderId: string) => { ok: boolean; reason?: string };
+  updateReportStatus: (reportId: string, status: ReportStatus) => void;
+  updateBeds: (placeId: string, bedsAvailable: number) => void;
+  resetDemoData: () => void;
+}
+```
+
+- `claimBundle` ko ek **async-style service function** ki tarah likho (Promise return kare, 100-300 ms fake latency), taaki baad mein real API call se replace karna aasan ho.
+- `tickExpiry` ko `setInterval` se har 30 sec chalao.
+- Persist middleware se localStorage mein save karo. "Reset demo data" button footer/settings mein rakho.
+
+---
+
+## 9. Folder Structure
+
+```
+src/
+  app/
+    layout.tsx
+    page.tsx
+    map/page.tsx
+    places/[id]/page.tsx
+    needs/page.tsx
+    donate/page.tsx
+    bundles/page.tsx
+    my-claims/page.tsx
+    ngo/page.tsx
+    admin/page.tsx
+    report/page.tsx
+    reports/page.tsx
+    alerts/page.tsx
+  components/
+    layout/ Navbar.tsx, Footer.tsx, RoleSwitcher.tsx, NotificationBell.tsx
+    map/ MapView.tsx (dynamic, ssr:false), PlaceMarker.tsx, MapFilters.tsx, PlaceList.tsx
+    needs/ NeedCard.tsx, PriorityBadge.tsx, ProgressBar.tsx
+    bundles/ BundleCard.tsx, ClaimButton.tsx, RaceDemoPanel.tsx, CountdownTimer.tsx
+    reports/ ReportForm.tsx, PinPicker.tsx, ReportCard.tsx, StatusStepper.tsx
+    alerts/ AlertCard.tsx, FarmersModeToggle.tsx
+    common/ VerifiedBadge.tsx, EmptyState.tsx, StatCard.tsx, SosModal.tsx, BedsBadge.tsx
+  data/ places.ts, stock.ts, needs.ts, bundles.ts, users.ts
+  lib/ geo.ts (haversine, nearest), time.ts, parseDonationText.ts
+  services/ api.ts   // <- all "backend" calls go through here (mock now)
+  store/ useAppStore.ts
+  types/ index.ts
+```
+
+**Important:** components kabhi data files ko direct import na karein. Sab data `services/api.ts` ya store ke through aaye, taaki baad mein mock hata kar real API laga sakein.
+
+---
+
+## 10. UI / UX Guidelines
+
+- **Mood:** warm aur trustworthy. Winter feel: deep navy/slate primary, warm orange/amber accent (blanket warmth), soft off-white background.
+- Priority colours: urgent = red, high = amber, normal = blue/slate.
+- Fully **responsive**, mobile-first (log phone par map dekhenge). Map page par mobile mein bottom sheet.
+- Loading skeletons (fake delay) aur proper empty states.
+- Accessibility: buttons par aria-labels, colour ke saath text/icon bhi (sirf colour par depend na karo), keyboard focus visible.
+- Language: UI text English mein, simple. (Optional later: Hindi/Gujarati toggle.)
+- Landing page par static impact numbers ("1,200+ blankets matched", etc.) ke saath "Demo data" disclaimer.
+
+---
+
+## 11. Build Order for the Agent
+
+1. Next.js + TypeScript + Tailwind setup, folder structure, types.
+2. Seed data aur `services/api.ts` (mock, async) aur Zustand store.
+3. Layout: Navbar, Role Switcher, Footer.
+4. Map page: markers, popups, filters, side list, geolocation + distance.
+5. Place details page.
+6. Needs board.
+7. Bundles page + `claimBundle` logic + countdown + expiry tick.
+8. **Race demo panel** (hero feature).
+9. Donate form + nearest collection point + smart text parser.
+10. My Claims + deliver flow (updates need progress).
+11. NGO dashboard + "need changed" notification simulation.
+12. Admin verification panel.
+13. Shelter beds/transport fields + Beds badge + filters.
+14. Spot & Pin report form (pin picker, privacy rule) + Reports board with status flow.
+15. SOS modal (global button).
+16. Cold wave alerts page + Farmers mode.
+17. Notifications bell (claim, need change, report, cold alert).
+18. Landing page (problem + research stats), polish, responsiveness, empty states.
+19. README with setup steps, sources for stats, and demo script.
+
+---
+
+## 12. Acceptance Criteria
+
+- [ ] `npm install && npm run dev` se bina kisi env/API key ke app chale.
+- [ ] Map par sirf verified places dikhein, colour-coded markers, filters kaam karein.
+- [ ] Place details par stock aur needs sahi dikhein.
+- [ ] Volunteer bundle claim kare to status sab jagah update ho; dusra volunteer same bundle claim na kar paaye.
+- [ ] Race demo button se ek winner aur ek "already claimed" result clearly dikhe.
+- [ ] Claim 3 ghante baad auto-release ho (fast-forward button se test ho sake).
+- [ ] Delivered mark karne par need ka progress bar badhe.
+- [ ] Admin approve kare to unverified place map par aa jaye.
+- [ ] NGO need update kare to linked volunteer ko notification mile.
+- [ ] Spot & Pin se report ban jaye; visitor/donor ko sirf approx area dikhe, exact pin sirf volunteer/NGO/admin ko.
+- [ ] Report sirf ek responder accept kar paaye; status flow `open -> resolved` chale.
+- [ ] SOS modal par 108/112 `tel:` links aur confirm dialog ho, aur emergency disclaimer dikhe.
+- [ ] Shelter par beds badge dikhe, `Full` shelter alag dikhe, filter kaam kare.
+- [ ] Cold alerts page par level badges, audience filter aur Farmers mode (community centres) kaam kare.
+- [ ] Landing page par research stats "approximate" label aur source note ke saath hon.
+- [ ] Mobile par poori app usable ho. TypeScript errors aur ESLint warnings zero.
+- [ ] Kahin bhi `fetch` to real server, backend route ya hardcoded secret na ho.
+
+---
+
+## 13. Demo Script (3 minutes)
+
+1. Landing page -> "Open Map".
+2. Map par verified places, filter "Urgent needs only".
+3. Smit Foundation kholo -> urgent kids jackets need.
+4. Donor role -> naya donation post, nearest collection point suggestion.
+5. Volunteer role -> bundles list -> **Race demo**: Karan aur Meera ek saath claim, ek jeete, dusre ko "already claimed".
+6. My Claims -> countdown, deliver -> need progress bar badhta hai.
+7. NGO role -> need change -> volunteer notification.
+8. Admin role -> pending place approve -> map par dikhe.
+9. Citizen role -> **Spot & Pin**: raat ko thand mein bethe vyakti ki report, medical flag on. Phir NGO role -> Reports board -> accept -> nearest shelter with beds suggest.
+10. Alerts page -> severe cold wave alert, Farmers mode on, SOS modal dikhao.
+
+---
+
+## 14. Backend Idea (Sirf Reference, Abhi Mat Banao)
+
+Baad mein (AWS) yeh mapping hogi. Abhi sirf code ko is tarah likho ki `services/api.ts` replace karna aasan ho.
+
+| Frontend piece | Future backend |
+|---|---|
+| Role switcher | Amazon Cognito (groups: donor, volunteer, ngo, admin) |
+| `services/api.ts` | API Gateway + Lambda |
+| Zustand mock data | DynamoDB tables: `Places`, `Stock`, `Needs`, `Bundles`, `Claims` |
+| `claimBundle` | Lambda + DynamoDB **conditional write** |
+| Claim expiry tick | EventBridge Scheduler ya DynamoDB TTL |
+| Notifications | SNS + in-app feed |
+| Map tiles | Amazon Location Service (ya OSM rakhein) |
+| Smart text parser | Amazon Bedrock |
+| Place verification | Admin group + approval Lambda |
+| Spot & Pin reports | API Gateway + Lambda + DynamoDB `Reports` (geohash index), SNS to nearby NGOs/volunteers |
+| Cold alerts | EventBridge + Lambda fetching IMD/weather data into DynamoDB, SNS push |
+| SOS | SNS/Connect for NGO alert; 108/112 stays a direct call |
+| Beds availability | DynamoDB `Places.bedsAvailable` updated by NGO |
+
+Atomic claim ka idea (pseudo):
+
+```
+UpdateItem Bundles
+  Key: { bundleId }
+  Update: SET status = "claimed", claimedBy = :vid, claimExpiresAt = :exp, version = version + 1
+  Condition: status = "available"
+-> ConditionalCheckFailedException  =>  "Already claimed" + nearest next bundle
+```
+
+Isi liye `Bundle` type mein `version` field aur claim function mein "re-read then check status" rakha gaya hai, taaki logic same rahe.
+
+---
+
+## 15. Out of Scope (Abhi)
+
+Real authentication, real SOS dispatch/calling integration, live IMD/weather data, payments, real-time sockets, image upload, push/SMS notifications, multi-city support, route optimisation, i18n, analytics, tests ke alawa koi backend code.

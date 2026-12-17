@@ -1,0 +1,154 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Blanket & Clothing Connect — Winter Relief Platform (Ahmedabad)
+  SAM Template for API Gateway, Lambda, DynamoDB (Optimistic Locking + TTL),
+  Cognito Groups, EventBridge Scheduler, S3, and SNS.
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Timeout: 15
+    MemorySize: 256
+    Environment:
+      Variables:
+        PLACES_TABLE: !Ref PlacesTable
+        NEEDS_TABLE: !Ref NeedsTable
+        BUNDLES_TABLE: !Ref BundlesTable
+        REPORTS_TABLE: !Ref ReportsTable
+        ALERTS_TOPIC_ARN: !Ref ReliefAlertsTopic
+        MANIFEST_BUCKET: !Ref ReliefManifestBucket
+
+Resources:
+  ReliefApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: ['*']
+        AllowMethods: [GET, POST, PATCH, DELETE]
+        AllowHeaders: [Content-Type, Authorization, X-Demo-Role]
+
+  # Atomic Bundle Claim Lambda (DynamoDB ConditionExpression: status = 'available')
+  ClaimBundleFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: dist/handlers/claimBundle.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref BundlesTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt ReliefAlertsTopic.TopicName
+      Events:
+        ClaimApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ReliefApi
+            Path: /api/bundles/{bundleId}/claim
+            Method: POST
+
+  # EventBridge Scheduled Claim TTL Expiry Sweeper (every 5 minutes)
+  ClaimExpirySweeperFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: dist/handlers/expireClaims.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref BundlesTable
+      Events:
+        EveryFiveMinutes:
+          Type: Schedule
+          Properties:
+            Schedule: rate(5 minutes)
+
+  # AWS Bedrock (Amazon Nova Lite) + Strands Spot & Photo Verifier
+  VerifySpotFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: dist/handlers/verifySpot.handler
+      Environment:
+        Variables:
+          BEDROCK_MODEL_ID: amazon.nova-lite-v1:0
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: '*'
+      Events:
+        VerifySpotApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ReliefApi
+            Path: /api/reports/verify-ai
+            Method: POST
+
+  PlacesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  NeedsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  BundlesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttlEpoch
+        Enabled: true
+
+  ReportsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  ReliefManifestBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+
+  ReliefAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: Ahmedabad Winter Relief Dispatch Alerts
+
+  ReliefUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: blanket-connect-users
+      AutoVerifiedAttributes: [email]
+
+Outputs:
+  HttpApiUrl:
+    Description: API Gateway endpoint URL
+    Value: !Sub "https://${ReliefApi}.execute-api.${AWS::Region}.amazonaws.com"
+  UserPoolId:
+    Value: !Ref ReliefUserPool
