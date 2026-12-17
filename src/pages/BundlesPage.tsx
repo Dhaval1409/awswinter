@@ -18,6 +18,7 @@ import {
 import { DEMO_USERS } from "../data/seed.ts";
 import { AHMEDABAD_CENTER, formatDistance, haversineKm } from "../lib/geo.ts";
 import { formatCountdown } from "../lib/time.ts";
+import { reliefApi } from "../services/api.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 import { BundleStatus, ClaimExecutionTrace } from "../types/index.ts";
 
@@ -104,14 +105,18 @@ export function BundlesPage() {
 
     setRacing(true);
     try {
-      const fire = async (volunteerId: string) => {
+      const [sessKaran, sessMeera] = await Promise.all([
+        reliefApi.createSession({ role: "volunteer", userId: "u_vol_karan" }),
+        reliefApi.createSession({ role: "volunteer", userId: "u_vol_meera" }),
+      ]);
+      const fire = async (volunteerId: string, token?: string) => {
         await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 45)));
-        return claimBundle(targetId, volunteerId, "volunteer");
+        return claimBundle(targetId, volunteerId, "volunteer", token || null);
       };
 
       const [resKaran, resMeera] = await Promise.all([
-        fire("u_vol_karan"),
-        fire("u_vol_meera"),
+        fire("u_vol_karan", sessKaran.token),
+        fire("u_vol_meera", sessMeera.token),
       ]);
 
       const newTraces = [resKaran.trace, resMeera.trace].filter(

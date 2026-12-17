@@ -12,9 +12,22 @@ import {
   X,
 } from "lucide-react";
 import React from "react";
-import { formatDistance } from "../../lib/geo.ts";
+import {
+  formatDistance,
+  formatShortHours,
+  formatShortPlaceName,
+  isPlaceOpenNow,
+} from "../../lib/geo.ts";
 import { Place, PlaceType, ReportStatus } from "../../types/index.ts";
-import { BedsSummary, VerifiedLabel } from "../common/StatusSignals.tsx";
+import { BedsSummary } from "../common/StatusSignals.tsx";
+
+const PLACE_TYPE_DOT_COLOR: Record<PlaceType, string> = {
+  shelter: "#E5484D",
+  hospital: "#E5484D",
+  ngo: "#3B82F6",
+  collection_point: "#16A34A",
+  community_center: "#F59E0B",
+};
 
 export function BrandMark({ size = 28 }: { size?: number }) {
   return (
@@ -109,8 +122,14 @@ export function PlaceRow({
   onSelect?: () => void;
   onOpen: () => void;
 }) {
+  const openNow = isPlaceOpenNow(place);
+  const shortName = formatShortPlaceName(place.name);
+  const shortHours = formatShortHours(place);
+  const dotColor = PLACE_TYPE_DOT_COLOR[place.type];
+
   return (
     <div
+      data-place-id={place.id}
       onClick={onSelect ?? onOpen}
       role="button"
       tabIndex={0}
@@ -122,23 +141,36 @@ export function PlaceRow({
       }}
       className={`rounded-[16px] border p-2.5 cursor-pointer transition-colors flex items-center gap-2.5 ${
         selected
-          ? "bg-[var(--accent-soft)]/55 border-[var(--accent)]"
+          ? "bg-[var(--accent-soft)]/70 border-[var(--accent)] ring-1 ring-[var(--accent)]/40"
           : "bg-[var(--surface)] border-[var(--line)] hover:border-zinc-400 dark:hover:border-zinc-600"
       }`}
     >
-      <div className="w-9 h-9 rounded-xl bg-[var(--surface-subtle)] text-[var(--ink)] flex items-center justify-center shrink-0">
+      <div className="relative w-9 h-9 rounded-xl bg-[var(--surface-subtle)] text-[var(--ink)] flex items-center justify-center shrink-0">
         <PlaceTypeIcon type={place.type} className="w-[18px] h-[18px]" />
+        <span
+          className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--surface)]"
+          style={{ backgroundColor: dotColor }}
+          aria-hidden="true"
+        />
       </div>
 
       <div className="flex-1 min-w-0 space-y-0.5">
-        <div className="text-[15px] font-semibold text-[var(--ink)] leading-snug truncate">
-          {place.name}
+        <div className="text-[14.5px] font-semibold text-[var(--ink)] leading-snug truncate">
+          {shortName}
         </div>
 
-        <div className="flex items-center gap-1.5 text-[12px] text-[var(--ink-soft)] leading-tight overflow-hidden">
-          <VerifiedLabel verified={place.verified} />
+        <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--ink-soft)] leading-tight overflow-hidden">
+          <span
+            className={`font-semibold whitespace-nowrap shrink-0 ${
+              openNow
+                ? "text-[#16A34A] dark:text-[#4ADE80]"
+                : "text-[var(--ink-soft)]"
+            }`}
+          >
+            {openNow ? "Open now" : "Closed"}
+          </span>
           <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums font-medium text-[var(--ink)] whitespace-nowrap shrink-0">
+          <span className="tabular-nums font-bold text-[var(--ink)] whitespace-nowrap shrink-0">
             {formatDistance(distanceKm)}
           </span>
           <span aria-hidden="true">·</span>
@@ -147,7 +179,9 @@ export function PlaceRow({
 
         <div className="flex items-center justify-between gap-2 text-[11.5px] leading-tight pt-0.5">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-[var(--ink-soft)] truncate">{place.hours}</span>
+            <span className="text-[var(--ink-soft)] whitespace-nowrap truncate">
+              {shortHours}
+            </span>
             <BedsSummary place={place} />
             {place.transportAvailable && (
               <span className="hidden sm:inline-flex items-center gap-0.5 text-[var(--ink-soft)] whitespace-nowrap">
@@ -182,7 +216,7 @@ export function PlaceRow({
           e.stopPropagation();
           onOpen();
         }}
-        aria-label={`Open ${place.name}`}
+        aria-label={`Open ${shortName}`}
         className="hit-44 w-8 h-8 rounded-full bg-[#111113] dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center shrink-0 hover:opacity-90"
       >
         <ChevronRight className="w-4 h-4" strokeWidth={2} />

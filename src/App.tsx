@@ -1,5 +1,6 @@
 import { useEffect } from "react";
-import { Toaster } from "sonner";
+import { toast, Toaster } from "sonner";
+import { LanguageProvider } from "./components/common/LanguageContext.tsx";
 import { RouterProvider, useRouter } from "./components/common/RouterContext.tsx";
 import { ThemeProvider, useTheme } from "./components/common/ThemeContext.tsx";
 import { MidnightShell } from "./components/layout/MidnightShell.tsx";
@@ -23,14 +24,33 @@ function AppShell() {
   const { theme } = useTheme();
   const refreshState = useAppStore((s) => s.refreshState);
   const tickExpiry = useAppStore((s) => s.tickExpiry);
+  const syncOfflineReports = useAppStore((s) => s.syncOfflineReports);
 
   useEffect(() => {
     refreshState();
+    if (navigator.onLine) {
+      void syncOfflineReports().then((count) => {
+        if (count > 0) {
+          toast.success(`Synced ${count} offline Spot & Pin report(s).`);
+        }
+      });
+    }
+    const onOnline = () => {
+      void syncOfflineReports().then((count) => {
+        if (count > 0) {
+          toast.success(`Back online: synced ${count} queued report(s).`);
+        }
+      });
+    };
+    window.addEventListener("online", onOnline);
     const interval = setInterval(() => {
       tickExpiry(0);
     }, 30000);
-    return () => clearInterval(interval);
-  }, [refreshState, tickExpiry]);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [refreshState, tickExpiry, syncOfflineReports]);
 
   const renderPage = () => {
     if (pathname === "/") return <LandingPage />;
@@ -69,9 +89,11 @@ function AppShell() {
 export default function App() {
   return (
     <ThemeProvider>
-      <RouterProvider>
-        <AppShell />
-      </RouterProvider>
+      <LanguageProvider>
+        <RouterProvider>
+          <AppShell />
+        </RouterProvider>
+      </LanguageProvider>
     </ThemeProvider>
   );
 }

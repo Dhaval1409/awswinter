@@ -31,6 +31,7 @@ export function MyClaimsPage() {
   const [selectedNeedByBundle, setSelectedNeedByBundle] = useState<
     Record<string, string>
   >({});
+  const [otpByBundle, setOtpByBundle] = useState<Record<string, string>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -51,16 +52,21 @@ export function MyClaimsPage() {
       .sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]);
   }, [needs]);
 
-  const handleDeliver = async (bundleId: string, fallbackNeedId?: string) => {
+  const handleDeliver = async (
+    bundleId: string,
+    fallbackNeedId?: string,
+    handoverCode?: string
+  ) => {
     const targetNeedId =
       selectedNeedByBundle[bundleId] ||
       fallbackNeedId ||
       sortedOpenNeeds[0]?.id ||
       "";
-    const res = await markDelivered(bundleId, targetNeedId);
+    const enteredOtp = otpByBundle[bundleId] || handoverCode;
+    const res = await markDelivered(bundleId, targetNeedId, enteredOtp);
     if (res.ok) {
       toast.success(
-        "Delivery confirmed! Shelter need progress bar updated immediately."
+        "Delivery verified with OTP! Shelter need progress updated & archived."
       );
     } else {
       toast.error(res.reason || "Could not mark delivered.");
@@ -143,6 +149,14 @@ export function MyClaimsPage() {
                       <span className="capitalize font-sans font-semibold text-[var(--ink)] px-2.5 py-0.5 rounded-full bg-[var(--surface-subtle)]">
                         {bundle.status.replace("_", " ")}
                       </span>
+                      {bundle.handoverCode && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono font-bold text-[var(--accent-ink)]">
+                            OTP {bundle.handoverCode}
+                          </span>
+                        </>
+                      )}
                     </div>
                     <h2 className="font-display text-lg font-bold text-[var(--ink)]">
                       {bundle.items
@@ -158,6 +172,11 @@ export function MyClaimsPage() {
                         — {pickupPlace.address}
                       </p>
                     )}
+                    {bundle.deliveredProofNote && (
+                      <p className="text-xs font-semibold text-[#16A34A] dark:text-[#4ADE80]">
+                        {bundle.deliveredProofNote}
+                      </p>
+                    )}
                   </div>
 
                   {bundle.status === "claimed" && bundle.claimExpiresAt && (
@@ -170,30 +189,50 @@ export function MyClaimsPage() {
 
                 {bundle.status !== "delivered" && (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-[var(--line)] items-end">
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-semibold text-[var(--ink)]">
-                        Target Shelter Need (Urgent First)
-                      </label>
-                      <select
-                        value={selectedNeedId}
-                        onChange={(e) =>
-                          setSelectedNeedByBundle((prev) => ({
-                            ...prev,
-                            [bundle.id]: e.target.value,
-                          }))
-                        }
-                        className="w-full px-3.5 min-h-[44px] text-xs border border-[var(--line)] rounded-2xl bg-[var(--bg)] text-[var(--ink)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
-                      >
-                        {sortedOpenNeeds.map((n) => {
-                          const p = places.find((pl) => pl.id === n.placeId);
-                          return (
-                            <option key={n.id} value={n.id}>
-                              [{n.priority.toUpperCase()}] {p?.name} — {n.category} (
-                              {n.quantityFulfilled}/{n.quantityNeeded})
-                            </option>
-                          );
-                        })}
-                      </select>
+                    <div className="space-y-2">
+                      <div className="space-y-1">
+                        <label className="text-xs font-semibold text-[var(--ink)]">
+                          Target Shelter Need (Urgent First)
+                        </label>
+                        <select
+                          value={selectedNeedId}
+                          onChange={(e) =>
+                            setSelectedNeedByBundle((prev) => ({
+                              ...prev,
+                              [bundle.id]: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3.5 min-h-[44px] text-xs border border-[var(--line)] rounded-2xl bg-[var(--bg)] text-[var(--ink)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                        >
+                          {sortedOpenNeeds.map((n) => {
+                            const p = places.find((pl) => pl.id === n.placeId);
+                            return (
+                              <option key={n.id} value={n.id}>
+                                [{n.priority.toUpperCase()}] {p?.name} — {n.category} (
+                                {n.quantityFulfilled}/{n.quantityNeeded})
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+
+                      {bundle.handoverCode && (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            maxLength={4}
+                            value={otpByBundle[bundle.id] ?? ""}
+                            onChange={(e) =>
+                              setOtpByBundle((prev) => ({
+                                ...prev,
+                                [bundle.id]: e.target.value,
+                              }))
+                            }
+                            placeholder={`Enter 4-digit OTP (e.g. ${bundle.handoverCode})`}
+                            className="flex-1 px-3 h-9 text-xs font-mono border border-[var(--line)] rounded-xl bg-[var(--bg)]"
+                          />
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center md:justify-end gap-2.5">
@@ -225,11 +264,17 @@ export function MyClaimsPage() {
 
                       <button
                         type="button"
-                        onClick={() => handleDeliver(bundle.id, bundle.targetNeedId)}
+                        onClick={() =>
+                          handleDeliver(
+                            bundle.id,
+                            bundle.targetNeedId,
+                            bundle.handoverCode
+                          )
+                        }
                         className="inline-flex items-center gap-1.5 px-4 min-h-[44px] text-xs font-semibold text-white bg-[#16A34A] hover:opacity-90 rounded-full"
                       >
                         <PackageCheck className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-                        Mark Delivered
+                        Verify &amp; Deliver
                       </button>
 
                       <button

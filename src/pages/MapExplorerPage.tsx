@@ -4,11 +4,15 @@ import {
   ChevronDown,
   ChevronUp,
   LocateFixed,
+  Navigation,
   Search,
+  Share2,
   SlidersHorizontal,
+  X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { useLanguage } from "../components/common/LanguageContext.tsx";
 import { useRouter } from "../components/common/RouterContext.tsx";
 import { ReliefLeafletMap } from "../components/map/ReliefLeafletMap.tsx";
 import {
@@ -19,6 +23,7 @@ import {
 } from "../components/ui/MidnightUI.tsx";
 import {
   AHMEDABAD_CENTER,
+  formatShortPlaceName,
   haversineKm,
   isPlaceOpenNow,
 } from "../lib/geo.ts";
@@ -28,16 +33,28 @@ import { ItemCategory, PlaceType } from "../types/index.ts";
 const QUICK_CHIPS: {
   id: string;
   label: string;
+  dotColor?: string;
   types?: PlaceType[];
 }[] = [
   { id: "all", label: "All" },
-  { id: "shelter", label: "Night Shelters", types: ["shelter"] },
-  { id: "drop", label: "Drop-offs", types: ["collection_point", "ngo"] },
-  { id: "warmth", label: "Hospital & Warm", types: ["hospital", "community_center"] },
+  { id: "shelter", label: "Night Shelters", dotColor: "#E5484D", types: ["shelter"] },
+  {
+    id: "drop",
+    label: "Drop-offs",
+    dotColor: "#16A34A",
+    types: ["collection_point", "ngo"],
+  },
+  {
+    id: "warmth",
+    label: "Hospital & Warm",
+    dotColor: "#F59E0B",
+    types: ["hospital", "community_center"],
+  },
 ];
 
 export function MapExplorerPage() {
   const { search, navigate } = useRouter();
+  const { t } = useLanguage();
   const { places, stock, needs, reports, userCoords, setUserCoords } = useAppStore();
 
   const urlParams = useMemo(() => new URLSearchParams(search), [search]);
@@ -54,7 +71,16 @@ export function MapExplorerPage() {
   );
   const [transportOnly, setTransportOnly] = useState(false);
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
-  const [sheetSnap, setSheetSnap] = useState<"peek" | "half" | "full">("half");
+  const [sheetSnap, setSheetSnap] = useState<"peek" | "half" | "full">("peek");
+  const mobileListRef = useRef<HTMLDivElement | null>(null);
+  const desktopListRef = useRef<HTMLDivElement | null>(null);
+  const [routeState, setRouteState] = useState<{
+    placeId: string;
+    coords: [number, number][];
+    km: number;
+    etaMin: number;
+  } | null>(null);
+  const [routingLoading, setRoutingLoading] = useState(false);
 
   useEffect(() => {
     const q = urlParams.get("q");
@@ -155,6 +181,18 @@ export function MapExplorerPage() {
     refCoords,
   ]);
 
+  useEffect(() => {
+    if (!selectedPlaceId) return;
+    [mobileListRef.current, desktopListRef.current].forEach((container) => {
+      const target = container?.querySelector<HTMLElement>(
+        `[data-place-id="${selectedPlaceId}"]`
+      );
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+  }, [selectedPlaceId]);
+
   const cycleSnap = () => {
     setSheetSnap((prev) =>
       prev === "peek" ? "half" : prev === "half" ? "full" : "peek"
@@ -163,10 +201,10 @@ export function MapExplorerPage() {
 
   const sheetHeightClass =
     sheetSnap === "peek"
-      ? "h-[96px]"
+      ? "h-[35dvh]"
       : sheetSnap === "half"
-      ? "h-[50dvh]"
-      : "h-[88dvh]";
+      ? "h-[56dvh]"
+      : "h-[86dvh]";
 
   const renderPlaceCards = () => {
     if (filteredPlaces.length === 0) {
@@ -201,6 +239,61 @@ export function MapExplorerPage() {
     ));
   };
 
+  const selectedPlace = useMemo(
+    () => places.find((p) => p.id === selectedPlaceId) || null,
+    [places, selectedPlaceId]
+  );
+
+  const handleCompute3DRoute = async (placeId: string) => {
+    const target = places.find((p) => p.id === placeId);
+    if (!target) return;
+    setRoutingLoading(true);
+    try {
+      const res = await fetch(
+        `https://router.project-osrm.org/route/v1/driving/${refCoords.lng},${refCoords.lat};${target.lng},${target.lat}?overview=full&geometries=geojson`
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          routes?: Array<{
+            distance: number;
+            duration: number;
+            geometry?: { coordinates?: [number, number][] };
+          }>;
+        };
+        const r = data.routes?.[0];
+        if (r?.geometry?.coordinates && r.geometry.coordinates.length >= 2) {
+          setRouteState({
+            placeId,
+            coords: r.geometry.coordinates,
+            km: Math.round((r.distance / 1000) * 10) / 10,
+            etaMin: Math.max(2, Math.round(r.duration / 60)),
+          });
+          setSheetSnap("peek");
+          return;
+        }
+      }
+    } catch {
+      // fallback straight corridor
+    } finally {
+      setRoutingLoading(false);
+    }
+
+    const straightKm =
+      Math.round(
+        haversineKm(refCoords.lat, refCoords.lng, target.lat, target.lng) * 10
+      ) / 10;
+    setRouteState({
+      placeId,
+      coords: [
+        [refCoords.lng, refCoords.lat],
+        [target.lng, target.lat],
+      ],
+      km: straightKm,
+      etaMin: Math.max(3, Math.round(straightKm * 3.2)),
+    });
+    setSheetSnap("peek");
+  };
+
   return (
     <div className="relative w-full h-[calc(100dvh-52px)] lg:h-[calc(100vh-52px)] overflow-hidden">
       {/* Full-Bleed 3D WebGL Map */}
@@ -209,6 +302,7 @@ export function MapExplorerPage() {
         reports={reports}
         showHelpNeededAreas={showHelpAreas}
         selectedPlaceId={selectedPlaceId}
+        routeCoords={routeState?.coords}
         heightClass="h-full"
         roundedClass="rounded-none border-0"
         onSelectPlace={(id) => setSelectedPlaceId(id)}
@@ -259,6 +353,13 @@ export function MapExplorerPage() {
               active={quickTab === tab.id}
               onClick={() => setQuickTab(tab.id)}
             >
+              {tab.dotColor && (
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: tab.dotColor }}
+                  aria-hidden="true"
+                />
+              )}
               {tab.label}
             </Chip>
           ))}
@@ -269,6 +370,26 @@ export function MapExplorerPage() {
             <BedDouble className="w-3.5 h-3.5" strokeWidth={1.75} />
             Beds Available
           </Chip>
+        </div>
+
+        {/* Compact Pin Colour Legend */}
+        <div className="pointer-events-auto inline-flex items-center gap-2.5 px-2.5 py-1 rounded-full bg-[var(--surface)]/92 backdrop-blur-md border border-[var(--line)] text-[10.5px] font-medium text-[var(--ink-soft)] shadow-xs max-w-full overflow-x-auto no-scrollbar">
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 rounded-full bg-[#E5484D]" />
+            Shelter/Hospital
+          </span>
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 rounded-full bg-[#3B82F6]" />
+            NGO
+          </span>
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 rounded-full bg-[#16A34A]" />
+            Drop-off
+          </span>
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
+            Warmth
+          </span>
         </div>
       </div>
 
@@ -281,24 +402,108 @@ export function MapExplorerPage() {
               {filteredPlaces.length} shelters &amp; hubs nearby
             </p>
           </div>
-          <span className="text-[11px] font-mono font-semibold text-[var(--accent-ink)]">
+          <span className="text-[11px] font-semibold text-[#16A34A] dark:text-[#4ADE80]">
             Live
           </span>
         </div>
-        <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+        {selectedPlace && (
+          <div className="px-3 py-2 border-b border-[var(--line)] bg-[var(--accent-soft)]/55 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-bold truncate">
+                {formatShortPlaceName(selectedPlace.name)}
+              </div>
+              {routeState?.placeId === selectedPlace.id && (
+                <div className="text-[11px] font-semibold tabular-nums text-[var(--accent-ink)]">
+                  {routeState.km} km · ~{routeState.etaMin} min drive
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={routingLoading}
+                onClick={() => handleCompute3DRoute(selectedPlace.id)}
+                className="px-2.5 h-8 rounded-full bg-[#111113] dark:bg-white text-white dark:text-zinc-950 text-[11px] font-semibold inline-flex items-center gap-1"
+              >
+                <Navigation className="w-3 h-3" />
+                {t("routeOnMap")}
+              </button>
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(
+                  `Ahmedabad Winter Relief: ${selectedPlace.name} (${selectedPlace.area}). Beds open: ${selectedPlace.bedsAvailable ?? "Check"}. Location: https://maps.google.com/?q=${selectedPlace.lat},${selectedPlace.lng}`
+                )}`}
+                target="_blank"
+                rel="noreferrer"
+                className="px-2.5 h-8 rounded-full bg-[#16A34A] text-white text-[11px] font-semibold inline-flex items-center gap-1"
+              >
+                <Share2 className="w-3 h-3" />
+                WhatsApp
+              </a>
+            </div>
+          </div>
+        )}
+        <div ref={desktopListRef} className="flex-1 overflow-y-auto p-2.5 space-y-2">
           {renderPlaceCards()}
         </div>
       </aside>
 
-      {/* Mobile Compact Draggable Bottom Sheet (peek 96px, half 50%, full 88%) */}
+      {/* Mobile Selected Shelter 3D Route & WhatsApp Floating Bar */}
+      {selectedPlace && (
+        <div className="lg:hidden fixed top-[122px] inset-x-3 z-20 rounded-[14px] bg-[#111113]/95 text-white border border-white/15 px-3 py-2 shadow-xl flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-bold truncate">
+              {formatShortPlaceName(selectedPlace.name)}
+            </div>
+            <div className="text-[11px] text-amber-300 font-semibold tabular-nums truncate">
+              {routeState?.placeId === selectedPlace.id
+                ? `${routeState.km} km · ~${routeState.etaMin} min drive`
+                : selectedPlace.area}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={routingLoading}
+              onClick={() => handleCompute3DRoute(selectedPlace.id)}
+              className="px-2.5 h-8 rounded-full bg-amber-400 text-zinc-950 text-[11px] font-bold inline-flex items-center gap-1"
+            >
+              <Navigation className="w-3 h-3" />
+              {t("routeOnMap")}
+            </button>
+            <a
+              href={`https://wa.me/?text=${encodeURIComponent(
+                `Ahmedabad Winter Relief: ${selectedPlace.name} (${selectedPlace.area}). Location: https://maps.google.com/?q=${selectedPlace.lat},${selectedPlace.lng}`
+              )}`}
+              target="_blank"
+              rel="noreferrer"
+              className="px-2.5 h-8 rounded-full bg-[#16A34A] text-white text-[11px] font-bold inline-flex items-center gap-1"
+            >
+              <Share2 className="w-3 h-3" />
+            </a>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedPlaceId(null);
+                setRouteState(null);
+              }}
+              aria-label="Clear selection"
+              className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Compact Draggable Bottom Sheet (peek 35%, half 56%, full 86%) */}
       <motion.div
         drag="y"
         dragConstraints={{ top: 0, bottom: 0 }}
         dragElastic={0.18}
         onDragEnd={(_, info) => {
-          if (info.offset.y < -60) {
+          if (info.offset.y < -55) {
             setSheetSnap((prev) => (prev === "peek" ? "half" : "full"));
-          } else if (info.offset.y > 60) {
+          } else if (info.offset.y > 55) {
             setSheetSnap((prev) => (prev === "full" ? "half" : "peek"));
           }
         }}
@@ -322,14 +527,15 @@ export function MapExplorerPage() {
                 </>
               ) : (
                 <>
-                  List <ChevronUp className="w-3.5 h-3.5" />
+                  {sheetSnap === "peek" ? "Expand" : "Full list"}{" "}
+                  <ChevronUp className="w-3.5 h-3.5" />
                 </>
               )}
             </span>
           </div>
         </button>
 
-        <div className="flex-1 overflow-y-auto px-3 pb-24 space-y-2">
+        <div ref={mobileListRef} className="flex-1 overflow-y-auto px-3 pb-24 space-y-2">
           {renderPlaceCards()}
         </div>
       </motion.div>

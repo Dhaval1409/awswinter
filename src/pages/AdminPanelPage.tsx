@@ -1,5 +1,6 @@
-import { CheckCircle2, Lock, ShieldCheck, XCircle } from "lucide-react";
+import { CheckCircle2, ShieldCheck, XCircle } from "lucide-react";
 import { toast } from "sonner";
+import { ProtectedRoleBanner } from "../components/common/ProtectedRoleBanner.tsx";
 import { useRouter } from "../components/common/RouterContext.tsx";
 import { PlaceTypeText } from "../components/common/StatusSignals.tsx";
 import { EmptyState, PlaceTypeIcon } from "../components/ui/MidnightUI.tsx";
@@ -7,7 +8,7 @@ import { useAppStore } from "../store/useAppStore.ts";
 
 export function AdminPanelPage() {
   const { navigate } = useRouter();
-  const { role, setRole, places, needs, bundles, verifyPlace } = useAppStore();
+  const { role, places, needs, bundles, verifyPlace } = useAppStore();
 
   const pendingPlaces = places.filter((p) => !p.verified);
   const verifiedPlaces = places.filter((p) => p.verified);
@@ -45,25 +46,12 @@ export function AdminPanelPage() {
       </div>
 
       {!isAdmin && (
-        <div className="rounded-[16px] bg-[var(--accent-soft)] border border-amber-300/60 dark:border-amber-800/60 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 text-xs font-medium text-[var(--ink)]">
-            <Lock
-              className="w-4 h-4 shrink-0 text-[var(--accent-ink)]"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span>
-              Only Admin coordinators can approve or reject new shelters.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setRole("admin", "u_admin")}
-            className="px-4 h-9 text-xs font-semibold text-white dark:text-zinc-950 bg-[#111113] dark:bg-white rounded-full whitespace-nowrap self-start sm:self-auto"
-          >
-            Continue as Admin
-          </button>
-        </div>
+        <ProtectedRoleBanner
+          targetRole="admin"
+          userId="u_admin"
+          buttonLabel="Unlock Admin Queue"
+          description="Verify your Admin passcode to approve or reject shelters on the public map."
+        />
       )}
 
       {/* Platform Stats */}

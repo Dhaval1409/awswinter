@@ -19,6 +19,20 @@ export const AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
   "Sanand Rural": { lat: 22.992, lng: 72.382 },
 };
 
+export function getAlertCoordinates(area: string): { lat: number; lng: number } {
+  const lower = area.toLowerCase();
+  if (lower.includes("kutch") || lower.includes("naliya")) {
+    return { lat: 23.2599, lng: 68.8266 };
+  }
+  if (lower.includes("banaskantha")) {
+    return { lat: 24.1724, lng: 72.4346 };
+  }
+  if (lower.includes("sanand")) {
+    return AREA_COORDINATES["Sanand Rural"];
+  }
+  return AHMEDABAD_CENTER;
+}
+
 export function haversineKm(
   lat1: number,
   lng1: number,
@@ -74,4 +88,29 @@ export function isPlaceOpenNow(place: Place, now = new Date()): boolean {
   if (lower.includes("24")) return true;
   const hour = now.getHours();
   return hour >= 9 && hour < 19;
+}
+
+export function formatShortPlaceName(name: string): string {
+  return name.replace(/\s*\([^)]*\)/g, "").trim();
+}
+
+function formatHourShort(decimalHour: number): string {
+  const whole = Math.floor(decimalHour);
+  const mins = Math.round((decimalHour - whole) * 60);
+  const period = whole >= 12 ? "PM" : "AM";
+  const h12 = whole % 12 === 0 ? 12 : whole % 12;
+  return mins > 0
+    ? `${h12}:${String(mins).padStart(2, "0")} ${period}`
+    : `${h12} ${period}`;
+}
+
+export function formatShortHours(place: Place): string {
+  if (place.open24h) return "Open 24h";
+  if (place.closeHour !== undefined) {
+    return `Open till ${formatHourShort(place.closeHour)}`;
+  }
+  const lower = place.hours.toLowerCase();
+  if (lower.includes("24")) return "Open 24h";
+  if (lower.includes("7 pm")) return "Open till 7 PM";
+  return "Open till 6 PM";
 }

@@ -5,10 +5,12 @@ import {
   BellRing,
   Check,
   Cloud,
+  Globe,
   HandHeart,
   Home,
   LayoutDashboard,
   ListChecks,
+  Lock,
   Map as MapIcon,
   MapPinPlus,
   Moon,
@@ -26,6 +28,7 @@ import { toast } from "sonner";
 import { DEMO_USERS } from "../../data/seed.ts";
 import { formatRelativeTime } from "../../lib/time.ts";
 import { useAppStore } from "../../store/useAppStore.ts";
+import { AppLang, useLanguage } from "../common/LanguageContext.tsx";
 import { useRouter } from "../common/RouterContext.tsx";
 import { SosModal } from "../common/SosModal.tsx";
 import { useTheme } from "../common/ThemeContext.tsx";
@@ -66,10 +69,16 @@ function getInitials(name: string) {
 export function MidnightShell({ children }: { children: React.ReactNode }) {
   const { pathname, navigate } = useRouter();
   const { theme, toggleTheme } = useTheme();
+  const { lang, setLang } = useLanguage();
   const {
     currentUserId,
+    currentUserName,
     role,
+    authStatus,
+    offlineReports,
     setRole,
+    elevateRole,
+    bootstrapAdminPasscode,
     notifications,
     markNotificationsRead,
     resetDemoData,
@@ -80,6 +89,15 @@ export function MidnightShell({ children }: { children: React.ReactNode }) {
   const [notifOpen, setNotifOpen] = useState(false);
   const [sosOpen, setSosOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const [customSignInName, setCustomSignInName] = useState("");
+  const [pendingElevatedTarget, setPendingElevatedTarget] = useState<{
+    role: "ngo" | "admin";
+    userId: string;
+    name: string;
+  } | null>(null);
+  const [passcodeInput, setPasscodeInput] = useState("");
+  const [setupPasscodeInput, setSetupPasscodeInput] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 36);
@@ -90,6 +108,7 @@ export function MidnightShell({ children }: { children: React.ReactNode }) {
   const unreadCount = notifications.filter((n) => !n.read).length;
   const currentUser =
     DEMO_USERS.find((u) => u.id === currentUserId) || DEMO_USERS[0];
+  const activeDisplayName = currentUserName || currentUser.name;
   const isMapFullBleed = pathname === "/map";
   const pageTitle = pathname.startsWith("/places/")
     ? "Shelter Details"
@@ -113,11 +132,89 @@ export function MidnightShell({ children }: { children: React.ReactNode }) {
     { href: "/aws", label: "AWS Stack", icon: Cloud },
   ];
 
-  const handleSelectUser = (userId: string) => {
+  const handleSelectUser = async (userId: string) => {
     const user = DEMO_USERS.find((u) => u.id === userId);
-    if (user) {
-      setRole(user.role, user.id);
-      toast.success(`Switched to ${user.name} (${ROLE_LABELS[user.role]})`);
+    if (!user) return;
+    if (user.role === "ngo" || user.role === "admin") {
+      setPendingElevatedTarget({
+        role: user.role,
+        userId: user.id,
+        name: user.name,
+      });
+      setPasscodeInput("");
+      return;
+    }
+    setPendingElevatedTarget(null);
+    const res = await setRole(user.role, user.id);
+    if (res.ok) {
+      toast.success(`Signed in as ${user.name} (${ROLE_LABELS[user.role]})`);
+    } else {
+      toast.error(res.reason || "Sign-in failed.");
+    }
+  };
+
+  const handleCustomPublicSignIn = async (targetRole: "donor" | "volunteer") => {
+    const clean = customSignInName.trim();
+    if (!clean) {
+      toast.error("Enter your name to sign in.");
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const res = await setRole(targetRole, "", clean);
+      if (res.ok) {
+        toast.success(`Signed in as ${clean} (${ROLE_LABELS[targetRole]})`);
+        setCustomSignInName("");
+      } else {
+        toast.error(res.reason || "Sign-in failed.");
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleBootstrapPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (setupPasscodeInput.trim().length < 4) {
+      toast.error("Passcode must be at least 4 characters.");
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const res = await bootstrapAdminPasscode(setupPasscodeInput.trim());
+      if (res.ok) {
+        toast.success("Admin/NGO passcode saved! Enter it below to unlock.");
+        setPasscodeInput(setupPasscodeInput.trim());
+        setSetupPasscodeInput("");
+      } else {
+        toast.error(res.reason || "Could not set passcode.");
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleElevateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingElevatedTarget) return;
+    setAuthBusy(true);
+    try {
+      const res = await elevateRole(
+        pendingElevatedTarget.role,
+        passcodeInput,
+        pendingElevatedTarget.userId
+      );
+      if (res.ok) {
+        toast.success(
+          `Verified ${pendingElevatedTarget.name} (${ROLE_LABELS[pendingElevatedTarget.role]})`
+        );
+        setPendingElevatedTarget(null);
+        setPasscodeInput("");
+      } else {
+        toast.error(res.reason || "Passcode rejected.");
+      }
+    } finally {
+      setAuthBusy(false);
     }
   };
 
@@ -234,10 +331,10 @@ export function MidnightShell({ children }: { children: React.ReactNode }) {
             className="w-full flex items-center gap-2.5 p-2 rounded-xl bg-[var(--bg)] border border-[var(--line)] hover:opacity-90 text-left"
           >
             <div className="w-8 h-8 rounded-full bg-[#111113] dark:bg-white text-white dark:text-zinc-950 text-[11px] font-bold flex items-center justify-center shrink-0">
-              {getInitials(currentUser.name)}
+              {getInitials(activeDisplayName)}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold truncate">{currentUser.name}</div>
+              <div className="text-xs font-bold truncate">{activeDisplayName}</div>
               <div className="text-[11px] text-[var(--ink-soft)] truncate">
                 {ROLE_LABELS[role]} · Switch
               </div>
@@ -301,7 +398,7 @@ export function MidnightShell({ children }: { children: React.ReactNode }) {
               aria-label="Open profile and role switcher"
               className="hit-44 w-[30px] h-[30px] rounded-full bg-[#111113] dark:bg-white text-white dark:text-zinc-950 text-[11px] font-bold flex items-center justify-center shrink-0 lg:hidden"
             >
-              {getInitials(currentUser.name)}
+              {getInitials(activeDisplayName)}
             </button>
           </div>
         </header>
@@ -311,7 +408,7 @@ export function MidnightShell({ children }: { children: React.ReactNode }) {
           className={`flex-1 w-full ${
             isMapFullBleed
               ? "p-0"
-              : "max-w-[1200px] mx-auto px-3.5 sm:px-5 pt-3 pb-[calc(56px+26px+env(safe-area-inset-bottom))] lg:pb-10"
+              : "max-w-[1200px] mx-auto px-3.5 sm:px-5 pt-3 pb-[calc(56px+48px+env(safe-area-inset-bottom))] lg:pb-10"
           }`}
         >
           <AnimatePresence mode="wait">
@@ -523,33 +620,106 @@ export function MidnightShell({ children }: { children: React.ReactNode }) {
         title="Profile & Workspaces"
       >
         <div className="space-y-3.5">
-          {/* Theme toggle row */}
-          <div className="flex items-center justify-between p-2.5 rounded-[14px] bg-[var(--surface-subtle)]">
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              {theme === "dark" ? (
-                <Moon className="w-4 h-4 text-[var(--accent)]" />
-              ) : (
-                <Sun className="w-4 h-4 text-[var(--accent)]" />
-              )}
-              <span>{theme === "dark" ? "Midnight Dark" : "Warm Light"}</span>
+          {/* Theme + Language compact controls */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="flex items-center justify-between p-2.5 rounded-[14px] bg-[var(--surface-subtle)]">
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                {theme === "dark" ? (
+                  <Moon className="w-4 h-4 text-[var(--accent)]" />
+                ) : (
+                  <Sun className="w-4 h-4 text-[var(--accent)]" />
+                )}
+                <span>{theme === "dark" ? "Dark" : "Light"}</span>
+              </div>
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="px-3 h-8 rounded-full bg-[#111113] dark:bg-white text-white dark:text-zinc-950 text-xs font-semibold"
+              >
+                {theme === "dark" ? "Light" : "Dark"}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="px-3.5 h-8 rounded-full bg-[#111113] dark:bg-white text-white dark:text-zinc-950 text-xs font-semibold"
-            >
-              Switch to {theme === "dark" ? "Light" : "Dark"}
-            </button>
+
+            <div className="flex items-center justify-between p-2.5 rounded-[14px] bg-[var(--surface-subtle)]">
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <Globe className="w-4 h-4 text-[var(--accent)]" />
+                <span>Language</span>
+              </div>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: "en", label: "EN" },
+                    { id: "hi", label: "हिं" },
+                    { id: "gu", label: "ગુ" },
+                  ] as { id: AppLang; label: string }[]
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setLang(item.id)}
+                    className={`px-2.5 h-7 rounded-full text-[11px] font-bold transition-colors ${
+                      lang === item.id
+                        ? "bg-[#111113] dark:bg-white text-white dark:text-zinc-950"
+                        : "bg-[var(--surface)] text-[var(--ink-soft)] border border-[var(--line)]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {offlineReports.length > 0 && (
+            <div className="p-2.5 rounded-[14px] bg-[var(--accent-soft)] border border-[var(--accent)]/35 text-xs font-medium text-[var(--accent-ink)]">
+              {offlineReports.length} offline report(s) queued — will auto-sync when online.
+            </div>
+          )}
+
+          {/* Sign in with your own name */}
+          <div className="p-3 rounded-[14px] border border-[var(--line)] bg-[var(--surface)] space-y-2">
+            <div className="text-[11px] font-bold text-[var(--ink-soft)]">
+              Sign in as Citizen / Volunteer (Signed Session)
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={customSignInName}
+                onChange={(e) => setCustomSignInName(e.target.value)}
+                placeholder="Your name..."
+                className="flex-1 min-w-0 px-3 h-9 text-xs border border-[var(--line)] rounded-xl bg-[var(--bg)]"
+              />
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => handleCustomPublicSignIn("donor")}
+                className="px-3 h-9 rounded-xl bg-[#111113] dark:bg-white text-white dark:text-zinc-950 text-[11px] font-semibold whitespace-nowrap"
+              >
+                Donor
+              </button>
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => handleCustomPublicSignIn("volunteer")}
+                className="px-3 h-9 rounded-xl bg-[var(--accent)] text-zinc-950 text-[11px] font-bold whitespace-nowrap"
+              >
+                Volunteer
+              </button>
+            </div>
           </div>
 
           {/* Demo Role Switcher */}
           <div className="space-y-1.5">
-            <div className="text-[11px] font-bold text-[var(--ink-soft)]">
-              Switch Demo Role
+            <div className="flex items-center justify-between text-[11px] font-bold text-[var(--ink-soft)]">
+              <span>Quick Accounts &amp; Protected Consoles</span>
+              <span className="inline-flex items-center gap-1 font-normal">
+                <Lock className="w-3 h-3" /> NGO/Admin gated
+              </span>
             </div>
             <div className="grid grid-cols-1 gap-1.5">
               {DEMO_USERS.map((u) => {
-                const selected = u.id === currentUserId;
+                const selected = u.id === currentUserId && role === u.role;
+                const isProtected = u.role === "ngo" || u.role === "admin";
                 return (
                   <button
                     key={u.id}
@@ -582,12 +752,78 @@ export function MidnightShell({ children }: { children: React.ReactNode }) {
                         </div>
                       </div>
                     </div>
-                    {selected && <Check className="w-4 h-4" strokeWidth={2} />}
+                    {selected ? (
+                      <Check className="w-4 h-4" strokeWidth={2} />
+                    ) : isProtected ? (
+                      <Lock className="w-3.5 h-3.5 text-[var(--ink-soft)]" />
+                    ) : null}
                   </button>
                 );
               })}
             </div>
           </div>
+
+          {/* Protected Role Passcode Prompt / First-Run Setup */}
+          {pendingElevatedTarget && (
+            <div className="p-3 rounded-[14px] border border-[var(--accent)]/45 bg-[var(--accent-soft)]/55 space-y-2.5">
+              <div className="flex items-center justify-between text-xs font-bold">
+                <span className="inline-flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-[var(--accent-ink)]" />
+                  Unlock {pendingElevatedTarget.name} ({ROLE_LABELS[pendingElevatedTarget.role]})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPendingElevatedTarget(null)}
+                  className="text-[11px] text-[var(--ink-soft)] font-semibold"
+                >
+                  Cancel
+                </button>
+              </div>
+
+              {!authStatus.passcodeConfigured && (
+                <form onSubmit={handleBootstrapPasscode} className="space-y-1.5 pb-2 border-b border-[var(--line)]">
+                  <div className="text-[11px] text-[var(--ink-soft)]">
+                    First-time setup: create the server Admin/NGO access passcode (hashed on server).
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="password"
+                      value={setupPasscodeInput}
+                      onChange={(e) => setSetupPasscodeInput(e.target.value)}
+                      placeholder="Set 4+ char passcode..."
+                      className="flex-1 px-3 h-9 text-xs border border-[var(--line)] rounded-xl bg-[var(--surface)]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={authBusy}
+                      className="px-3 h-9 rounded-xl bg-[var(--accent)] text-zinc-950 text-xs font-bold whitespace-nowrap"
+                    >
+                      Save Passcode
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {authStatus.passcodeConfigured && (
+                <form onSubmit={handleElevateSubmit} className="flex gap-1.5">
+                  <input
+                    type="password"
+                    value={passcodeInput}
+                    onChange={(e) => setPasscodeInput(e.target.value)}
+                    placeholder="Enter Admin/NGO passcode..."
+                    className="flex-1 px-3 h-9 text-xs border border-[var(--line)] rounded-xl bg-[var(--surface)]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="px-3.5 h-9 rounded-xl bg-[#111113] dark:bg-white text-white dark:text-zinc-950 text-xs font-semibold whitespace-nowrap"
+                  >
+                    Verify
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
 
           {/* All Pages & Workspaces */}
           <div className="space-y-1.5">

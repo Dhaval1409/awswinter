@@ -1,4 +1,4 @@
-import { Compass, Layers, Minus, Moon, Plus, Sun } from "lucide-react";
+import { Compass, Layers, Minus, Plus } from "lucide-react";
 import {
   AttributionControl,
   GeoJSONSource,
@@ -10,7 +10,11 @@ import {
   StyleSpecification,
 } from "maplibre-gl";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AHMEDABAD_CENTER } from "../../lib/geo.ts";
+import {
+  AHMEDABAD_CENTER,
+  formatShortHours,
+  formatShortPlaceName,
+} from "../../lib/geo.ts";
 import { Place, Report } from "../../types/index.ts";
 import { useTheme } from "../common/ThemeContext.tsx";
 
@@ -29,6 +33,7 @@ interface ReliefLeafletMapProps {
   onViewPlaceDetails?: (placeId: string) => void;
   pickerCoords?: { lat: number; lng: number } | null;
   onPickCoords?: (coords: { lat: number; lng: number }) => void;
+  routeCoords?: [number, number][];
 }
 
 const PIN_CONFIG: Record<
@@ -60,6 +65,9 @@ const PIN_CONFIG: Record<
 const HELP_ZONES_SOURCE_ID = "bcc-help-zones";
 const HELP_ZONES_EXTRUDE_ID = "bcc-help-zones-extrude";
 const HELP_ZONES_LINE_ID = "bcc-help-zones-line";
+const ROUTE_SOURCE_ID = "bcc-rescue-route";
+const ROUTE_GLOW_ID = "bcc-rescue-route-glow";
+const ROUTE_CORE_ID = "bcc-rescue-route-core";
 
 let cachedLibertyStylePromise: Promise<StyleSpecification | null> | null = null;
 
@@ -404,6 +412,14 @@ function createPlaceMarkerEl(place: Place, isSelected: boolean): HTMLElement {
   return wrapper;
 }
 
+function createClusterMarkerEl(count: number): HTMLElement {
+  const size = count >= 10 ? 38 : 34;
+  const wrapper = document.createElement("div");
+  wrapper.style.cssText = `width:${size}px;height:${size}px;border-radius:9999px;background:#111113;color:#FFFFFF;border:2.5px solid #FFFFFF;box-shadow:0 6px 16px rgba(0,0,0,0.42);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;cursor:pointer;user-select:none;`;
+  wrapper.textContent = String(count);
+  return wrapper;
+}
+
 function createReportMarkerEl(report: Report): HTMLElement {
   const color = report.needsMedicalHelp ? "#E5484D" : "#F59E0B";
   const wrapper = document.createElement("div");
@@ -450,6 +466,7 @@ export function ReliefLeafletMap({
   onViewPlaceDetails,
   pickerCoords,
   onPickCoords,
+  routeCoords,
 }: ReliefLeafletMapProps) {
   const { theme } = useTheme();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -463,12 +480,16 @@ export function ReliefLeafletMap({
   const styleLoadedRef = useRef(false);
   const reportsRef = useRef(reports);
   const showHelpZonesRef = useRef(showHelpNeededAreas);
+  const routeCoordsRef = useRef(routeCoords);
 
   reportsRef.current = reports;
   showHelpZonesRef.current = showHelpNeededAreas;
+  routeCoordsRef.current = routeCoords;
 
   const [is3D, setIs3D] = useState(true);
-  const [bearing, setBearing] = useState(-18);
+  const [bearing, setBearing] = useState(0);
+  const [layersOpen, setLayersOpen] = useState(false);
+  const [clusterTick, setClusterTick] = useState(0);
   const [mapModeOverride, setMapModeOverride] = useState<"night" | "day" | null>(
     null
   );
@@ -563,15 +584,15 @@ export function ReliefLeafletMap({
     if (!containerRef.current || mapRef.current) return;
 
     let cancelled = false;
-    const initialZoom = zoom <= 11.5 ? 12.2 : Math.max(zoom, 13.4);
+    const initialZoom = zoom <= 11.5 ? 12.2 : Math.max(zoom, 13.0);
 
     const map = new MapLibreMap({
       container: containerRef.current,
       style: buildFallbackRasterStyle(effectiveMapMode),
       center: [center.lng, center.lat],
       zoom: initialZoom,
-      pitch: 56,
-      bearing: -18,
+      pitch: 52,
+      bearing: 0,
       maxPitch: 75,
       canvasContextAttributes: { antialias: true },
       attributionControl: false,
@@ -586,9 +607,56 @@ export function ReliefLeafletMap({
       setBearing(Math.round(map.getBearing()));
     });
 
+    map.on("zoomend", () => {
+      setClusterTick((t) => t + 1);
+    });
+
     map.on("style.load", () => {
       styleLoadedRef.current = true;
       ensureHelpZoneLayers(map, reportsRef.current, showHelpZonesRef.current);
+      const pts = routeCoordsRef.current || [];
+      const routeFeature = {
+        type: "FeatureCollection" as const,
+        features:
+          pts.length >= 2
+            ? [
+                {
+                  type: "Feature" as const,
+                  properties: {},
+                  geometry: { type: "LineString" as const, coordinates: pts },
+                },
+              ]
+            : [],
+      };
+      if (!map.getSource(ROUTE_SOURCE_ID)) {
+        map.addSource(ROUTE_SOURCE_ID, {
+          type: "geojson",
+          data: routeFeature,
+        });
+        map.addLayer({
+          id: ROUTE_GLOW_ID,
+          type: "line",
+          source: ROUTE_SOURCE_ID,
+          layout: { "line-cap": "round", "line-join": "round" },
+          paint: {
+            "line-color": "#F59E0B",
+            "line-width": 10,
+            "line-opacity": 0.28,
+            "line-blur": 4,
+          },
+        });
+        map.addLayer({
+          id: ROUTE_CORE_ID,
+          type: "line",
+          source: ROUTE_SOURCE_ID,
+          layout: { "line-cap": "round", "line-join": "round" },
+          paint: {
+            "line-color": "#FBBF24",
+            "line-width": 4,
+            "line-opacity": 0.95,
+          },
+        });
+      }
     });
 
     mapRef.current = map;
@@ -641,6 +709,28 @@ export function ReliefLeafletMap({
     ensureHelpZoneLayers(map, reports, showHelpNeededAreas);
   }, [reports, showHelpNeededAreas, ensureHelpZoneLayers]);
 
+  // Sync glowing 3D rescue route corridor
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current) return;
+    const src = map.getSource(ROUTE_SOURCE_ID) as GeoJSONSource | undefined;
+    if (!src) return;
+    const pts = routeCoords || [];
+    src.setData({
+      type: "FeatureCollection",
+      features:
+        pts.length >= 2
+          ? [
+              {
+                type: "Feature",
+                properties: {},
+                geometry: { type: "LineString", coordinates: pts },
+              },
+            ]
+          : [],
+    });
+  }, [routeCoords]);
+
   // Map click handler for Spot & Pin location picking
   useEffect(() => {
     const map = mapRef.current;
@@ -659,7 +749,7 @@ export function ReliefLeafletMap({
     };
   }, [onPickCoords]);
 
-  // Render Place & Report 3D Floating Markers
+  // Render Place & Report 3D Floating Markers with Screen-Space Clustering on Zoom Out
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -668,7 +758,66 @@ export function ReliefLeafletMap({
     markersRef.current = [];
     markerMapRef.current.clear();
 
-    for (const place of places) {
+    const currentZoom = map.getZoom();
+    const shouldCluster = currentZoom < 14.3 && places.length > 1;
+    const clusters: { items: Place[]; x: number; y: number }[] = [];
+
+    if (shouldCluster) {
+      const radiusPx = 42;
+      for (const place of places) {
+        if (place.id === selectedPlaceId) {
+          clusters.push({ items: [place], x: -99999, y: -99999 });
+          continue;
+        }
+        const pt = map.project([place.lng, place.lat]);
+        const target = clusters.find(
+          (c) =>
+            c.items[0]?.id !== selectedPlaceId &&
+            Math.hypot(c.x - pt.x, c.y - pt.y) < radiusPx
+        );
+        if (target) {
+          const n = target.items.length;
+          target.x = (target.x * n + pt.x) / (n + 1);
+          target.y = (target.y * n + pt.y) / (n + 1);
+          target.items.push(place);
+        } else {
+          clusters.push({ items: [place], x: pt.x, y: pt.y });
+        }
+      }
+    } else {
+      for (const place of places) {
+        clusters.push({ items: [place], x: 0, y: 0 });
+      }
+    }
+
+    for (const cluster of clusters) {
+      if (cluster.items.length > 1) {
+        const avgLng =
+          cluster.items.reduce((sum, p) => sum + p.lng, 0) / cluster.items.length;
+        const avgLat =
+          cluster.items.reduce((sum, p) => sum + p.lat, 0) / cluster.items.length;
+        const el = createClusterMarkerEl(cluster.items.length);
+        const clusterMarker = new Marker({
+          element: el,
+          anchor: "center",
+        })
+          .setLngLat([avgLng, avgLat])
+          .addTo(map);
+
+        el.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          map.easeTo({
+            center: [avgLng, avgLat],
+            zoom: Math.min(15.6, Math.max(14.5, map.getZoom() + 1.8)),
+            duration: 420,
+          });
+        });
+
+        markersRef.current.push(clusterMarker);
+        continue;
+      }
+
+      const place = cluster.items[0];
       const el = createPlaceMarkerEl(place, place.id === selectedPlaceId);
 
       const bedsLine =
@@ -679,18 +828,22 @@ export function ReliefLeafletMap({
               (place.bedsAvailable ?? 0) > 0
                 ? `${place.bedsAvailable}/${place.bedsTotal} beds open`
                 : `Full (0/${place.bedsTotal} beds)`
-            }${place.transportAvailable ? " · Transport available" : ""}</div>`
+            }${place.transportAvailable ? " · Van" : ""}</div>`
           : "";
 
       const popupEl = document.createElement("div");
-      popupEl.style.minWidth = "210px";
+      popupEl.style.minWidth = "200px";
       popupEl.innerHTML = `
-        <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.04em;opacity:0.7;font-weight:600;">${place.type.replace(
+        <div style="font-size:10.5px;text-transform:uppercase;letter-spacing:0.04em;opacity:0.7;font-weight:600;">${place.type.replace(
           "_",
           " "
         )} · ${place.area}</div>
-        <div style="font-size:14px;font-weight:700;margin-top:2px;">${place.name}</div>
-        <div style="font-size:12px;opacity:0.8;margin-top:4px;">${place.hours}</div>
+        <div style="font-size:13.5px;font-weight:700;margin-top:2px;">${formatShortPlaceName(
+          place.name
+        )}</div>
+        <div style="font-size:11.5px;opacity:0.8;margin-top:3px;">${formatShortHours(
+          place
+        )}</div>
         ${bedsLine}
       `;
 
@@ -698,14 +851,14 @@ export function ReliefLeafletMap({
         const btn = document.createElement("button");
         btn.textContent = "Open details";
         btn.style.cssText =
-          "margin-top:10px;width:100%;padding:8px 12px;background:#F59E0B;color:#111113;border:none;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer;";
+          "margin-top:8px;width:100%;padding:7px 12px;background:#F59E0B;color:#111113;border:none;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer;";
         btn.onclick = () => onViewPlaceDetails(place.id);
         popupEl.appendChild(btn);
       }
 
       const popup = new Popup({
         offset: 28,
-        maxWidth: "260px",
+        maxWidth: "250px",
       }).setDOMContent(popupEl);
 
       const marker = new Marker({
@@ -770,6 +923,7 @@ export function ReliefLeafletMap({
     reports,
     showExactReports,
     selectedPlaceId,
+    clusterTick,
     onSelectPlace,
     onViewPlaceDetails,
   ]);
@@ -863,13 +1017,12 @@ export function ReliefLeafletMap({
     });
   };
 
-  const handleOrbitOrNorth = () => {
+  const handleResetNorth = () => {
     const map = mapRef.current;
     if (!map) return;
-    const nextBearing = Math.abs(bearing) > 5 ? 0 : -28;
     map.easeTo({
-      bearing: nextBearing,
-      duration: 500,
+      bearing: 0,
+      duration: 450,
     });
   };
 
@@ -883,6 +1036,7 @@ export function ReliefLeafletMap({
   };
 
   const isFullBleed = heightClass === "h-full";
+  const isRotated = Math.abs(bearing) > 3;
 
   return (
     <div
@@ -894,66 +1048,79 @@ export function ReliefLeafletMap({
         aria-label="Ahmedabad winter relief interactive 3D map"
       />
 
-      {/* Sleek 3D Camera & Style HUD */}
+      {/* Compact Single Layers Button + Conditional Compass (only when rotated) */}
       <div
-        className={`pointer-events-auto absolute z-20 flex flex-col gap-1.5 ${
+        className={`pointer-events-auto absolute z-20 flex flex-col items-end gap-1.5 ${
           isFullBleed
-            ? "top-[102px] right-3 lg:top-auto lg:bottom-5 lg:right-5"
+            ? "top-[122px] right-3 lg:top-auto lg:bottom-5 lg:right-5"
             : "bottom-3 right-3"
         }`}
       >
-        <div className="flex flex-col rounded-2xl bg-[var(--surface)]/92 backdrop-blur-md border border-[var(--line)] shadow-[var(--shadow-soft)] overflow-hidden">
+        <div className="relative flex flex-col items-end gap-1.5">
+          {layersOpen && (
+            <div className="rounded-2xl bg-[var(--surface)]/95 backdrop-blur-md border border-[var(--line)] shadow-xl p-1.5 space-y-1 min-w-[126px]">
+              <button
+                type="button"
+                onClick={() => {
+                  handleToggle3D();
+                  setLayersOpen(false);
+                }}
+                className="w-full px-2.5 h-8 rounded-xl text-left text-xs font-semibold flex items-center justify-between hover:bg-[var(--surface-subtle)]"
+              >
+                <span>Building View</span>
+                <span className="text-[var(--accent-ink)] font-bold">
+                  {is3D ? "3D" : "2D"}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMapModeOverride((prev) =>
+                    (prev ?? (theme === "dark" ? "night" : "day")) === "night"
+                      ? "day"
+                      : "night"
+                  );
+                  setLayersOpen(false);
+                }}
+                className="w-full px-2.5 h-8 rounded-xl text-left text-xs font-semibold flex items-center justify-between hover:bg-[var(--surface-subtle)]"
+              >
+                <span>Map Style</span>
+                <span className="text-[var(--accent-ink)] font-bold">
+                  {effectiveMapMode === "night" ? "Night" : "Day"}
+                </span>
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
-            onClick={handleToggle3D}
-            aria-label={is3D ? "Switch to 2D top-down view" : "Switch to 3D city view"}
-            title={is3D ? "3D View Active (Tap for 2D)" : "2D View (Tap for 3D)"}
-            className={`w-10 h-10 flex items-center justify-center text-[11px] font-bold transition-colors ${
-              is3D
-                ? "bg-[#111113] dark:bg-white text-amber-400 dark:text-zinc-950"
-                : "text-[var(--ink)] hover:bg-[var(--surface-subtle)]"
+            onClick={() => setLayersOpen((v) => !v)}
+            aria-label="Map layers and 3D style"
+            title="Map layers"
+            className={`hit-44 w-9 h-9 rounded-full backdrop-blur-md border shadow-[var(--shadow-soft)] flex items-center justify-center transition-colors ${
+              layersOpen
+                ? "bg-[#111113] dark:bg-white text-white dark:text-zinc-950 border-transparent"
+                : "bg-[var(--surface)]/95 text-[var(--ink)] border-[var(--line)]"
             }`}
           >
-            {is3D ? "3D" : "2D"}
+            <Layers className="w-4 h-4" strokeWidth={1.75} />
           </button>
 
-          <div className="h-px bg-[var(--line)]" />
-
-          <button
-            type="button"
-            onClick={() =>
-              setMapModeOverride((prev) =>
-                (prev ?? (theme === "dark" ? "night" : "day")) === "night"
-                  ? "day"
-                  : "night"
-              )
-            }
-            aria-label="Toggle 3D map night or day lighting"
-            title="Toggle Midnight 3D / Daylight 3D"
-            className="w-10 h-10 flex items-center justify-center text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors"
-          >
-            {effectiveMapMode === "night" ? (
-              <Sun className="w-4 h-4 text-[var(--accent)]" strokeWidth={1.75} />
-            ) : (
-              <Moon className="w-4 h-4" strokeWidth={1.75} />
-            )}
-          </button>
-
-          <div className="h-px bg-[var(--line)]" />
-
-          <button
-            type="button"
-            onClick={handleOrbitOrNorth}
-            aria-label="Rotate or align map north"
-            title="Rotate / Reset North"
-            className="w-10 h-10 flex items-center justify-center text-[var(--ink)] hover:bg-[var(--surface-subtle)] transition-colors"
-          >
-            <Compass
-              className="w-4 h-4 transition-transform duration-200"
-              style={{ transform: `rotate(${-bearing}deg)` }}
-              strokeWidth={1.75}
-            />
-          </button>
+          {isRotated && (
+            <button
+              type="button"
+              onClick={handleResetNorth}
+              aria-label="Reset map orientation to North"
+              title="Reset North"
+              className="hit-44 w-9 h-9 rounded-full bg-[var(--surface)]/95 backdrop-blur-md border border-[var(--line)] shadow-[var(--shadow-soft)] flex items-center justify-center text-[var(--ink)] transition-transform"
+            >
+              <Compass
+                className="w-4 h-4 transition-transform duration-200"
+                style={{ transform: `rotate(${-bearing}deg)` }}
+                strokeWidth={1.75}
+              />
+            </button>
+          )}
         </div>
 
         <div className="hidden sm:flex flex-col rounded-2xl bg-[var(--surface)]/92 backdrop-blur-md border border-[var(--line)] shadow-[var(--shadow-soft)] overflow-hidden">
@@ -961,7 +1128,7 @@ export function ReliefLeafletMap({
             type="button"
             onClick={() => handleZoom(1)}
             aria-label="Zoom in"
-            className="w-10 h-9 flex items-center justify-center text-[var(--ink)] hover:bg-[var(--surface-subtle)]"
+            className="w-9 h-8 flex items-center justify-center text-[var(--ink)] hover:bg-[var(--surface-subtle)]"
           >
             <Plus className="w-4 h-4" strokeWidth={1.75} />
           </button>
@@ -970,20 +1137,12 @@ export function ReliefLeafletMap({
             type="button"
             onClick={() => handleZoom(-1)}
             aria-label="Zoom out"
-            className="w-10 h-9 flex items-center justify-center text-[var(--ink)] hover:bg-[var(--surface-subtle)]"
+            className="w-9 h-8 flex items-center justify-center text-[var(--ink)] hover:bg-[var(--surface-subtle)]"
           >
             <Minus className="w-4 h-4" strokeWidth={1.75} />
           </button>
         </div>
       </div>
-
-      {/* Subtle 3D Hint Pill (Desktop Full-Bleed only) */}
-      {isFullBleed && (
-        <div className="hidden lg:inline-flex pointer-events-none items-center gap-1.5 absolute bottom-5 right-[68px] z-20 px-3 py-1.5 rounded-full bg-[var(--surface)]/88 backdrop-blur-md border border-[var(--line)] text-[11px] font-medium text-[var(--ink-soft)] shadow-[var(--shadow-soft)]">
-          <Layers className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.75} />
-          Right-drag to tilt &amp; orbit 3D city
-        </div>
-      )}
     </div>
   );
 }

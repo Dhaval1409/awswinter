@@ -10,14 +10,16 @@ import {
   SEED_REPORTS,
   SEED_STOCK,
 } from "../data/seed.ts";
-import { reliefApi } from "../services/api.ts";
+import { reliefApi, setApiAuthToken } from "../services/api.ts";
 import {
   AcceptReportResult,
   AppNotification,
+  AuthStatusInfo,
   Bundle,
   ClaimExecutionTrace,
   ClaimResult,
   ColdAlert,
+  LiveWeatherSnapshot,
   Need,
   Place,
   Report,
@@ -26,10 +28,19 @@ import {
   StockItem,
 } from "../types/index.ts";
 
+export type OfflineReportDraft = Omit<
+  Report,
+  "id" | "createdAt" | "status" | "version"
+> & { localQueuedAt: string };
+
 interface AppState {
   role: Role;
   currentUserId: string;
+  currentUserName: string;
+  authStatus: AuthStatusInfo;
   userCoords: { lat: number; lng: number } | null;
+  liveWeather: LiveWeatherSnapshot | null;
+  offlineReports: OfflineReportDraft[];
   loading: boolean;
   initialized: boolean;
   awsMode: string;
@@ -42,13 +53,30 @@ interface AppState {
   notifications: AppNotification[];
   traces: ClaimExecutionTrace[];
 
-  setRole: (role: Role, userId: string) => Promise<void>;
+  setRole: (role: Role, userId: string, customName?: string) => Promise<{ ok: boolean; reason?: string }>;
+  elevateRole: (
+    role: "ngo" | "admin",
+    passcode: string,
+    userId?: string
+  ) => Promise<{ ok: boolean; reason?: string }>;
+  bootstrapAdminPasscode: (passcode: string) => Promise<{ ok: boolean; reason?: string }>;
+  refreshAuthStatus: () => Promise<void>;
+  refreshLiveWeather: () => Promise<void>;
   setUserCoords: (coords: { lat: number; lng: number } | null) => void;
   refreshState: () => Promise<void>;
-  claimBundle: (bundleId: string, volunteerId: string, overrideRole?: Role) => Promise<ClaimResult>;
+  claimBundle: (
+    bundleId: string,
+    volunteerId: string,
+    overrideRole?: Role,
+    overrideToken?: string | null
+  ) => Promise<ClaimResult>;
   releaseClaim: (bundleId: string) => Promise<void>;
   markPickedUp: (bundleId: string) => Promise<{ ok: boolean; reason?: string }>;
-  markDelivered: (bundleId: string, needId: string) => Promise<{ ok: boolean; reason?: string }>;
+  markDelivered: (
+    bundleId: string,
+    needId: string,
+    handoverOtp?: string
+  ) => Promise<{ ok: boolean; reason?: string }>;
   addBundle: (b: Omit<Bundle, "id" | "version" | "status">) => Promise<Bundle | null>;
   upsertNeed: (n: Need) => Promise<void>;
   deleteNeed: (needId: string) => Promise<void>;
@@ -58,6 +86,10 @@ interface AppState {
   addReport: (
     r: Omit<Report, "id" | "createdAt" | "status" | "version">
   ) => Promise<Report | null>;
+  queueOfflineReport: (
+    r: Omit<Report, "id" | "createdAt" | "status" | "version">
+  ) => void;
+  syncOfflineReports: () => Promise<number>;
   acceptReport: (reportId: string, responderId: string) => Promise<AcceptReportResult>;
   updateReportStatus: (
     reportId: string,
@@ -73,7 +105,15 @@ export const useAppStore = create<AppState>()(
     (set, get) => ({
       role: "visitor",
       currentUserId: DEMO_USERS[0].id,
+      currentUserName: DEMO_USERS[0].name,
+      authStatus: {
+        passcodeConfigured: false,
+        envPasscodeActive: false,
+        privilegedRolesProtected: true,
+      },
       userCoords: null,
+      liveWeather: null,
+      offlineReports: [],
       loading: false,
       initialized: false,
       awsMode: "in-memory-atomic-emulator",
@@ -86,14 +126,87 @@ export const useAppStore = create<AppState>()(
       notifications: SEED_NOTIFICATIONS,
       traces: [],
 
-      setRole: async (role, userId) => {
-        set({ role, currentUserId: userId });
+      refreshAuthStatus: async () => {
         try {
-          const snapshot = await reliefApi.fetchState(role);
-          set({ ...snapshot, initialized: true });
+          const authStatus = await reliefApi.getAuthStatus();
+          set({ authStatus });
         } catch {
-          // Keep local fallback if offline
+          // ignore offline
         }
+      },
+
+      refreshLiveWeather: async () => {
+        try {
+          const liveWeather = await reliefApi.fetchLiveWeather();
+          set({ liveWeather });
+        } catch {
+          // ignore offline
+        }
+      },
+
+      setRole: async (role, userId, customName) => {
+        if (role === "ngo" || role === "admin") {
+          return {
+            ok: false,
+            reason: "NGO and Admin roles require passcode verification.",
+          };
+        }
+        try {
+          const session = await reliefApi.createSession({
+            role,
+            userId,
+            name: customName,
+          });
+          if (session.ok && session.token) {
+            setApiAuthToken(session.token);
+            set({
+              role: session.role,
+              currentUserId: session.userId,
+              currentUserName: session.displayName,
+              authStatus: session.authStatus,
+            });
+            const snapshot = await reliefApi.fetchState(session.role);
+            set({ ...snapshot, initialized: true });
+            return { ok: true };
+          }
+          return { ok: false, reason: session.reason || "Session failed" };
+        } catch {
+          const fallbackUser =
+            DEMO_USERS.find((u) => u.id === userId) || DEMO_USERS[0];
+          set({
+            role,
+            currentUserId: userId,
+            currentUserName: customName || fallbackUser.name,
+          });
+          return { ok: true };
+        }
+      },
+
+      bootstrapAdminPasscode: async (passcode) => {
+        const res = await reliefApi.bootstrapAdminPasscode(passcode);
+        set({ authStatus: res.authStatus });
+        return { ok: res.ok, reason: res.reason };
+      },
+
+      elevateRole: async (role, passcode, userId) => {
+        const res = await reliefApi.elevateRole({ role, passcode, userId });
+        set({ authStatus: res.authStatus });
+        if (res.ok && res.token) {
+          setApiAuthToken(res.token);
+          set({
+            role: res.role,
+            currentUserId: res.userId,
+            currentUserName: res.displayName,
+          });
+          try {
+            const snapshot = await reliefApi.fetchState(res.role);
+            set({ ...snapshot, initialized: true });
+          } catch {
+            // ignore
+          }
+          return { ok: true };
+        }
+        return { ok: false, reason: res.reason || "Verification failed." };
       },
 
       setUserCoords: (coords) => set({ userCoords: coords }),
@@ -102,16 +215,31 @@ export const useAppStore = create<AppState>()(
         const { role } = get();
         set({ loading: true });
         try {
-          const snapshot = await reliefApi.fetchState(role);
-          set({ ...snapshot, initialized: true, loading: false });
+          const [snapshot, authStatus, liveWeather] = await Promise.all([
+            reliefApi.fetchState(role),
+            reliefApi.getAuthStatus().catch(() => get().authStatus),
+            reliefApi.fetchLiveWeather().catch(() => get().liveWeather),
+          ]);
+          set({
+            ...snapshot,
+            authStatus,
+            liveWeather,
+            initialized: true,
+            loading: false,
+          });
         } catch {
           set({ loading: false, initialized: true });
         }
       },
 
-      claimBundle: async (bundleId, volunteerId, overrideRole) => {
+      claimBundle: async (bundleId, volunteerId, overrideRole, overrideToken) => {
         const roleToUse = overrideRole || get().role;
-        const result = await reliefApi.claimBundle(bundleId, volunteerId, roleToUse);
+        const result = await reliefApi.claimBundle(
+          bundleId,
+          volunteerId,
+          roleToUse,
+          overrideToken
+        );
         await get().refreshState();
         return result;
       },
@@ -124,13 +252,18 @@ export const useAppStore = create<AppState>()(
       markPickedUp: async (bundleId) => {
         const res = await reliefApi.markPickedUp(bundleId, get().role);
         await get().refreshState();
-        return res;
+        return { ok: res.ok, reason: res.reason };
       },
 
-      markDelivered: async (bundleId, needId) => {
-        const res = await reliefApi.markDelivered(bundleId, needId, get().role);
+      markDelivered: async (bundleId, needId, handoverOtp) => {
+        const res = await reliefApi.markDelivered(
+          bundleId,
+          needId,
+          get().role,
+          handoverOtp
+        );
         await get().refreshState();
-        return res;
+        return { ok: res.ok, reason: res.reason };
       },
 
       addBundle: async (b) => {
@@ -161,16 +294,53 @@ export const useAppStore = create<AppState>()(
 
       tickExpiry: async (fastForwardHours = 0) => {
         const res = await reliefApi.expireTick(get().role, fastForwardHours);
-        if (res.expiredIds.length > 0 || fastForwardHours > 0) {
-          await get().refreshState();
-        }
-        return res.expiredIds;
+        await get().refreshState();
+        return res.expiredIds || [];
       },
 
       addReport: async (r) => {
         const res = await reliefApi.addReport(r, get().role);
         await get().refreshState();
         return res.ok ? res.report : null;
+      },
+
+      queueOfflineReport: (r) => {
+        set((state) => ({
+          offlineReports: [
+            { ...r, localQueuedAt: new Date().toISOString() },
+            ...state.offlineReports,
+          ],
+        }));
+      },
+
+      syncOfflineReports: async () => {
+        const queued = get().offlineReports;
+        if (queued.length === 0) return 0;
+        let synced = 0;
+        const remaining: OfflineReportDraft[] = [];
+
+        if (get().role === "visitor") {
+          await get().setRole("donor", "u_donor_riya");
+        }
+
+        for (const item of queued) {
+          try {
+            const { localQueuedAt: _ignored, ...payload } = item;
+            const res = await reliefApi.addReport(payload, get().role);
+            if (res.ok) {
+              synced += 1;
+            } else {
+              remaining.push(item);
+            }
+          } catch {
+            remaining.push(item);
+          }
+        }
+        set({ offlineReports: remaining });
+        if (synced > 0) {
+          await get().refreshState();
+        }
+        return synced;
       },
 
       acceptReport: async (reportId, responderId) => {
@@ -180,7 +350,12 @@ export const useAppStore = create<AppState>()(
       },
 
       updateReportStatus: async (reportId, status, resolutionNote) => {
-        await reliefApi.updateReportStatus(reportId, status, get().role, resolutionNote);
+        await reliefApi.updateReportStatus(
+          reportId,
+          status,
+          get().role,
+          resolutionNote
+        );
         await get().refreshState();
       },
 
@@ -191,14 +366,16 @@ export const useAppStore = create<AppState>()(
 
       resetDemoData: async () => {
         const res = await reliefApi.resetDemo(get().role);
-        set({ ...res.state, initialized: true });
+        if (res.ok) {
+          set({ ...res.state });
+        }
       },
     }),
     {
-      name: "blanket-connect-prefs",
+      name: "blanket-connect-storage-v2",
       partialize: (state) => ({
-        role: state.role,
-        currentUserId: state.currentUserId,
+        userCoords: state.userCoords,
+        offlineReports: state.offlineReports,
       }),
     }
   )

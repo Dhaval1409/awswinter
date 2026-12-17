@@ -1,0 +1,10 @@
+{
+  "name": "Blanket & Clothing Connect",
+  "short_name": "Blanket Connect",
+  "description": "Winter relief coordination for Ahmedabad — verified night shelters, AI-verified Spot & Pin reporting, atomic pickups, and cold-wave alerts.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B0B0D",
+  "theme_color": "#111113",
+  "orientation": "portrait-primary"
+}

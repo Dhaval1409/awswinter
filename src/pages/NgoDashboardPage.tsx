@@ -1,6 +1,7 @@
-import { BedDouble, CheckCircle2, Lock, PackageOpen, Plus, Trash2 } from "lucide-react";
+import { BedDouble, CheckCircle2, PackageOpen, Plus, Trash2 } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { ProtectedRoleBanner } from "../components/common/ProtectedRoleBanner.tsx";
 import {
   BedsSummary,
   PriorityLabel,
@@ -13,7 +14,6 @@ import { AgeGroup, ItemCategory, Priority } from "../types/index.ts";
 export function NgoDashboardPage() {
   const {
     role,
-    setRole,
     places,
     needs,
     bundles,
@@ -141,25 +141,12 @@ export function NgoDashboardPage() {
       </div>
 
       {!canManage && (
-        <div className="rounded-[24px] bg-[var(--accent-soft)] border border-amber-300/60 dark:border-amber-800/60 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-xs font-medium text-[var(--ink)]">
-            <Lock
-              className="w-4 h-4 shrink-0 text-[var(--accent-ink)]"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span>
-              Switch to a Shelter / NGO profile to update bed counts and shelter requests.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setRole("ngo", "u_ngo_smit")}
-            className="px-4 min-h-[44px] text-xs font-semibold text-white dark:text-zinc-950 bg-[#111113] dark:bg-white rounded-full whitespace-nowrap hover:opacity-90"
-          >
-            Continue as Smit Foundation
-          </button>
-        </div>
+        <ProtectedRoleBanner
+          targetRole="ngo"
+          userId="u_ngo_smit"
+          buttonLabel="Unlock Smit Foundation"
+          description="Verify your NGO passcode to update live shelter bed counts and requests."
+        />
       )}
 
       {/* Bed Availability Card */}

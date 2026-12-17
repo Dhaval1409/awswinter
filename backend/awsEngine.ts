@@ -25,6 +25,8 @@ import {
   ClaimExecutionTrace,
   ClaimResult,
   ColdAlert,
+  ItemCategory,
+  LiveWeatherSnapshot,
   Need,
   Place,
   Report,
@@ -33,6 +35,7 @@ import {
   SageMakerColdRisk,
   StockItem,
   StrandsTriageOutput,
+  StrandsVoiceReportParse,
 } from "../src/types/index.ts";
 
 // Optional LocalStack / AWS DynamoDB client when DYNAMODB_ENDPOINT is configured
@@ -337,12 +340,15 @@ export async function claimBundleAtomic(
     }
   }
 
+  const handoverCode = String(1000 + crypto.randomInt(0, 9000));
+
   const updated: Bundle = {
     ...current,
     status: "claimed",
     claimedBy: volunteerId,
     claimedAt: nowDate.toISOString(),
     claimExpiresAt: expiresAt,
+    handoverCode,
     version: current.version + 1,
   };
   db.bundles[idx] = updated;
@@ -350,7 +356,7 @@ export async function claimBundleAtomic(
   const placeName =
     db.places.find((p) => p.id === updated.pickupPlaceId)?.name || "Collection Point";
   addNotification(
-    `${volunteerName} claimed bundle ${bundleId.toUpperCase()} at ${placeName}. 3-hour pickup timer started.`,
+    `${volunteerName} claimed bundle ${bundleId.toUpperCase()} at ${placeName} (OTP ${handoverCode}). 3-hour pickup timer started.`,
     "claim"
   );
 
@@ -403,17 +409,33 @@ export function markPickedUp(bundleId: string): Bundle | null {
 
 export function markDelivered(
   bundleId: string,
-  targetNeedId?: string
-): { bundle: Bundle | null; updatedNeed?: Need } {
+  targetNeedId?: string,
+  handoverOtp?: string
+): { bundle: Bundle | null; updatedNeed?: Need; reason?: string } {
   const idx = db.bundles.findIndex((b) => b.id === bundleId);
   if (idx === -1) return { bundle: null };
   const bundle = db.bundles[idx];
+
+  if (
+    handoverOtp &&
+    bundle.handoverCode &&
+    handoverOtp.trim() !== bundle.handoverCode
+  ) {
+    return {
+      bundle: null,
+      reason: `Handover OTP mismatch. Expected ${bundle.handoverCode} from donor/shelter receipt.`,
+    };
+  }
+
   const needId = targetNeedId || bundle.targetNeedId;
 
   const updatedBundle: Bundle = {
     ...bundle,
     status: "delivered",
     targetNeedId: needId,
+    deliveredProofNote: handoverOtp
+      ? `OTP ${handoverOtp.trim()} Verified · S3 Proof Archived`
+      : "Volunteer Confirmed · S3 Proof Archived",
     version: bundle.version + 1,
   };
   db.bundles[idx] = updatedBundle;
@@ -439,7 +461,7 @@ export function markDelivered(
       const shelterName =
         db.places.find((p) => p.id === target.placeId)?.name || "Shelter";
       addNotification(
-        `Bundle ${bundleId.toUpperCase()} delivered to ${shelterName}. Need progress updated.`,
+        `Bundle ${bundleId.toUpperCase()} delivered to ${shelterName} (${updatedBundle.deliveredProofNote}).`,
         "claim"
       );
     }
@@ -762,15 +784,162 @@ export function runStrandsReportTriage(reportId: string): StrandsTriageOutput | 
   };
 }
 
-// Strands Donation Text Agent (uses regex parser + structured enrichment)
+// Strands Donation Text Agent (uses multilingual parser + structured enrichment)
 export function runStrandsDonationParse(text: string) {
   const items = parseDonationText(text);
   return {
-    agentName: "Strands Donation Structurer",
+    agentName: "Strands Multilingual Donation Structurer",
     parsedItems: items,
     confidence: items.length > 0 ? 0.94 : 0.25,
     bedrockFallbackReady: Boolean(process.env.AWS_REGION),
   };
+}
+
+// Strands Voice-to-Report Parser ("Bolo to Pin" for English, Hindi & Gujarati)
+export function runStrandsVoiceReportParse(text: string): StrandsVoiceReportParse {
+  const cleaned = text.trim();
+  const lower = cleaned.toLowerCase();
+
+  const numMatch = cleaned.match(/(\d+)\s*(?:people|persons|log|logo|jan|jana|vyakti|manas|adult|kid|child|bacch|bachch)/i) || cleaned.match(/\b(\d+)\b/);
+  const peopleCount = numMatch
+    ? Math.max(1, Math.min(80, parseInt(numMatch[1], 10)))
+    : 2;
+
+  const hasChildOrElderly =
+    /\bkid|child|baby|bacch|bachch|balak|elderly|old|senior|buzurg|bujurg|mata|pita|dada|dadi|बच्च|बुजुर्ग|બાળક|વૃદ્ધ/i.test(
+      cleaned
+    );
+
+  const needsMedicalHelp =
+    /\bmedical|hospital|ambulance|sick|ill|fever|shiver|hypothermia|unconscious|bleed|bimar|beemar|tabiyat|chakkar|doctor|108|बीमार|अस्पताल|તબિયત|હોસ્પિટલ/i.test(
+      cleaned
+    );
+
+  const needsSet = new Set<ItemCategory>();
+  if (/\bblanket|kambal|razai|rajai|dhabd|कंबल|रजाई|ધબડો|રજાઈ/i.test(cleaned)) {
+    needsSet.add("blanket");
+  }
+  if (/\bjacket|coat|hoodie|जैकेट|જેકેટ/i.test(cleaned)) {
+    needsSet.add("jacket");
+  }
+  if (/\bsweater|pullover|cardigan|स्वेटर|સ્વેટર/i.test(cleaned)) {
+    needsSet.add("sweater");
+  }
+  if (/\bshawl|muffler|scarf|dupatta|शॉल|શાલ/i.test(cleaned)) {
+    needsSet.add("shawl");
+  }
+  if (/\bsock|moza|moja|मोज़े|મોજાં/i.test(cleaned)) {
+    needsSet.add("socks");
+  }
+  if (needsSet.size === 0) {
+    needsSet.add("blanket");
+  }
+
+  const areaCandidates = [
+    "Kalupur",
+    "Civil Hospital",
+    "Asarwa",
+    "Shahibaug",
+    "Ellisbridge",
+    "Paldi",
+    "Sarkhej",
+    "Naroda",
+    "Sanand",
+    "Geeta Mandir",
+    "Maninagar",
+    "Bapunagar",
+    "Vastrapur",
+    "Sabarmati",
+  ];
+  const detectedAreaHint = areaCandidates.find((a) =>
+    lower.includes(a.toLowerCase())
+  );
+
+  return {
+    agentName: "Strands Voice-to-Pin Agent (EN/HI/GU)",
+    peopleCount,
+    hasChildOrElderly,
+    needsMedicalHelp,
+    needs: Array.from(needsSet),
+    detectedAreaHint,
+    confidence: cleaned.length > 8 ? 0.93 : 0.45,
+  };
+}
+
+let cachedWeather: { data: LiveWeatherSnapshot; fetchedAt: number } | null = null;
+
+export async function fetchLiveAhmedabadWeather(): Promise<LiveWeatherSnapshot> {
+  if (cachedWeather && Date.now() - cachedWeather.fetchedAt < 10 * 60 * 1000) {
+    return cachedWeather.data;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const url =
+      "https://api.open-meteo.com/v1/forecast?latitude=23.0225&longitude=72.5714&current=temperature_2m,apparent_temperature,wind_speed_10m,visibility&daily=temperature_2m_max,temperature_2m_min&timezone=Asia%2FKolkata&forecast_days=5";
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const json = (await res.json()) as {
+        current?: {
+          temperature_2m?: number;
+          apparent_temperature?: number;
+          wind_speed_10m?: number;
+          visibility?: number;
+        };
+        daily?: {
+          temperature_2m_max?: number[];
+          temperature_2m_min?: number[];
+        };
+      };
+
+      const temp = Math.round(json.current?.temperature_2m ?? 11);
+      const feelsLike = Math.round(json.current?.apparent_temperature ?? temp - 1);
+      const wind = Math.round(json.current?.wind_speed_10m ?? 12);
+      const visibilityKm =
+        Math.round(((json.current?.visibility ?? 4000) / 1000) * 10) / 10;
+      const dailyMinC = (json.daily?.temperature_2m_min || [8, 7, 9, 10, 11]).map(
+        (v) => Math.round(v)
+      );
+      const dailyMaxC = (json.daily?.temperature_2m_max || [25, 24, 26, 27, 28]).map(
+        (v) => Math.round(v)
+      );
+
+      const snapshot: LiveWeatherSnapshot = {
+        city: "Ahmedabad",
+        temperatureC: temp,
+        feelsLikeC: feelsLike,
+        windKmh: wind,
+        visibilityKm,
+        fogLikely: visibilityKm <= 3.5 || (dailyMinC[0] ?? temp) <= 9,
+        dailyMinC,
+        dailyMaxC,
+        source: "open-meteo-live",
+        updatedAt: new Date().toISOString(),
+      };
+      cachedWeather = { data: snapshot, fetchedAt: Date.now() };
+      return snapshot;
+    }
+  } catch {
+    // Fall back to deterministic winter forecast if offline/sandboxed
+  }
+
+  const fallback: LiveWeatherSnapshot = {
+    city: "Ahmedabad",
+    temperatureC: 9,
+    feelsLikeC: 7,
+    windKmh: 11,
+    visibilityKm: 2.4,
+    fogLikely: true,
+    dailyMinC: [8, 7, 8, 9, 10],
+    dailyMaxC: [25, 24, 26, 27, 28],
+    source: "imd-winter-fallback",
+    updatedAt: new Date().toISOString(),
+  };
+  cachedWeather = { data: fallback, fetchedAt: Date.now() };
+  return fallback;
 }
 
 // OpenSearch Geo + Keyword Search

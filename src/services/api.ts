@@ -2,11 +2,14 @@ import {
   AcceptReportResult,
   AiSpotVerificationResult,
   AppNotification,
+  AuthSessionResponse,
+  AuthStatusInfo,
   Bundle,
   CedarCheckResult,
   ClaimExecutionTrace,
   ClaimResult,
   ColdAlert,
+  LiveWeatherSnapshot,
   Need,
   Place,
   Report,
@@ -15,6 +18,7 @@ import {
   SageMakerColdRisk,
   StockItem,
   StrandsTriageOutput,
+  StrandsVoiceReportParse,
 } from "../types/index.ts";
 
 export interface BackendStateSnapshot {
@@ -29,34 +33,106 @@ export interface BackendStateSnapshot {
   awsMode: string;
 }
 
+let inMemoryAuthToken: string | null = null;
+
+export function setApiAuthToken(token: string | null) {
+  inMemoryAuthToken = token;
+}
+
+export function getApiAuthToken() {
+  return inMemoryAuthToken;
+}
+
 async function apiFetch<T>(
   url: string,
-  role: Role,
-  options?: RequestInit
+  _role: Role,
+  options?: RequestInit & { overrideToken?: string | null }
 ): Promise<T> {
+  const tokenToUse =
+    options?.overrideToken !== undefined ? options.overrideToken : inMemoryAuthToken;
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(options?.headers as Record<string, string> | undefined),
+  };
+  if (tokenToUse) {
+    headers["Authorization"] = `Bearer ${tokenToUse}`;
+  }
+
   const res = await fetch(url, {
     ...options,
-    headers: {
-      "Content-Type": "application/json",
-      "X-Demo-Role": role,
-      ...(options?.headers || {}),
-    },
+    headers,
   });
   const data = await res.json();
-  if (!res.ok && res.status !== 409 && res.status !== 403) {
+  if (!res.ok && res.status !== 409 && res.status !== 403 && res.status !== 401) {
     throw new Error(data?.reason || `Request failed (${res.status})`);
   }
   return data as T;
 }
 
 export const reliefApi = {
+  getAuthStatus: async (): Promise<AuthStatusInfo> => {
+    const res = await fetch("/api/auth/status");
+    return (await res.json()) as AuthStatusInfo;
+  },
+
+  createSession: async (params: {
+    role: "visitor" | "donor" | "volunteer";
+    userId?: string;
+    name?: string;
+  }): Promise<AuthSessionResponse> => {
+    const res = await fetch("/api/auth/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    return (await res.json()) as AuthSessionResponse;
+  },
+
+  bootstrapAdminPasscode: async (passcode: string) => {
+    const res = await fetch("/api/auth/bootstrap-admin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ passcode }),
+    });
+    return (await res.json()) as {
+      ok: boolean;
+      reason?: string;
+      authStatus: AuthStatusInfo;
+    };
+  },
+
+  elevateRole: async (params: {
+    role: "ngo" | "admin";
+    passcode: string;
+    userId?: string;
+  }): Promise<AuthSessionResponse> => {
+    const res = await fetch("/api/auth/elevate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    return (await res.json()) as AuthSessionResponse;
+  },
+
+  fetchLiveWeather: async (): Promise<LiveWeatherSnapshot> => {
+    const res = await fetch("/api/weather/live");
+    return (await res.json()) as LiveWeatherSnapshot;
+  },
+
   fetchState: (role: Role) =>
     apiFetch<BackendStateSnapshot>("/api/state", role),
 
-  claimBundle: (bundleId: string, volunteerId: string, role: Role) =>
+  claimBundle: (
+    bundleId: string,
+    volunteerId: string,
+    role: Role,
+    overrideToken?: string | null
+  ) =>
     apiFetch<ClaimResult>(`/api/bundles/${bundleId}/claim`, role, {
       method: "POST",
       body: JSON.stringify({ volunteerId }),
+      overrideToken,
     }),
 
   releaseClaim: (bundleId: string, role: Role) =>
@@ -71,13 +147,18 @@ export const reliefApi = {
       { method: "POST" }
     ),
 
-  markDelivered: (bundleId: string, targetNeedId: string, role: Role) =>
+  markDelivered: (
+    bundleId: string,
+    targetNeedId: string,
+    role: Role,
+    handoverOtp?: string
+  ) =>
     apiFetch<{ ok: boolean; bundle: Bundle; updatedNeed?: Need; reason?: string }>(
       `/api/bundles/${bundleId}/deliver`,
       role,
       {
         method: "POST",
-        body: JSON.stringify({ targetNeedId }),
+        body: JSON.stringify({ targetNeedId, handoverOtp }),
       }
     ),
 
@@ -146,14 +227,15 @@ export const reliefApi = {
       imageBase64?: string;
       mimeType?: string;
     },
-    role: Role
+    _role: Role
   ): Promise<AiSpotVerificationResult> => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (inMemoryAuthToken) {
+      headers["Authorization"] = `Bearer ${inMemoryAuthToken}`;
+    }
     const res = await fetch("/api/reports/verify-ai", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Demo-Role": role,
-      },
+      headers,
       body: JSON.stringify(payload),
     });
     const data = await res.json();
@@ -206,6 +288,12 @@ export const reliefApi = {
       parsedItems: Bundle["items"];
       confidence: number;
     }>("/api/agent/parse-donation", role, {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    }),
+
+  parseVoiceReport: (text: string, role: Role) =>
+    apiFetch<StrandsVoiceReportParse>("/api/agent/parse-report", role, {
       method: "POST",
       body: JSON.stringify({ text }),
     }),

@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   LocateFixed,
   MapPin,
+  Mic,
+  MicOff,
   Pencil,
   Phone,
   ShieldAlert,
@@ -15,6 +17,7 @@ import {
 } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { useLanguage } from "../components/common/LanguageContext.tsx";
 import { useRouter } from "../components/common/RouterContext.tsx";
 import { ReliefLeafletMap } from "../components/map/ReliefLeafletMap.tsx";
 import { Chip } from "../components/ui/MidnightUI.tsx";
@@ -44,7 +47,15 @@ const SLOT_HINTS = [
 
 export function ReportFormPage() {
   const { navigate } = useRouter();
-  const { role, currentUserId, setRole, reports, addReport } = useAppStore();
+  const { lang, t } = useLanguage();
+  const {
+    role,
+    currentUserId,
+    setRole,
+    reports,
+    addReport,
+    queueOfflineReport,
+  } = useAppStore();
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [pinCoords, setPinCoords] = useState<{ lat: number; lng: number }>({
@@ -58,6 +69,8 @@ export function ReportFormPage() {
   const [needsMedicalHelp, setNeedsMedicalHelp] = useState(false);
   const [selectedNeeds, setSelectedNeeds] = useState<ItemCategory[]>(["blanket"]);
   const [note, setNote] = useState("");
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceTranscript, setVoiceTranscript] = useState("");
 
   const [photos, setPhotos] = useState<ExtractedPhotoPayload[]>([]);
   const [checkingAi, setCheckingAi] = useState(false);
@@ -256,7 +269,7 @@ export function ReportFormPage() {
         detectedArea.trim() ||
         "Ahmedabad Relief Zone";
 
-      const created = await addReport({
+      const payload = {
         lat: verification.detectedLat ?? pinCoords.lat,
         lng: verification.detectedLng ?? pinCoords.lng,
         approxArea: finalArea,
@@ -273,15 +286,88 @@ export function ReportFormPage() {
         photoDataUrl: photos[0]?.dataUrl,
         photoDataUrls: photos.map((p) => p.dataUrl),
         locationDetectionSource: verification.locationDetectionSource,
-      });
+      };
 
-      if (created) {
-        setSubmittedReport(created);
-        toast.success("Area flagged as AI-Verified Help Needed Area!");
+      try {
+        const created = await addReport(payload);
+        if (created) {
+          setSubmittedReport(created);
+          toast.success("Area flagged as AI-Verified Help Needed Area!");
+        }
+      } catch {
+        queueOfflineReport(payload);
+        toast.info(t("reportOfflineQueued"));
+        navigate("/");
       }
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const applyVoiceTextToForm = async (spokenText: string) => {
+    setVoiceTranscript(spokenText);
+    try {
+      const parsed = await reliefApi.parseVoiceReport(spokenText, role);
+      setPeopleCount(parsed.peopleCount);
+      setHasChildOrElderly(parsed.hasChildOrElderly);
+      setNeedsMedicalHelp(parsed.needsMedicalHelp);
+      if (parsed.needs.length > 0) setSelectedNeeds(parsed.needs);
+      if (parsed.detectedAreaHint && !manualAreaOverride) {
+        setDetectedArea(parsed.detectedAreaHint);
+      }
+      if (!note.trim()) {
+        setNote(spokenText);
+      }
+      toast.success(
+        `Strands Voice Agent filled: ${parsed.peopleCount} people · ${parsed.needs.join(", ")}`
+      );
+    } catch {
+      setNote(spokenText);
+    }
+  };
+
+  const handleVoiceMic = () => {
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: new () => unknown })
+        .SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => unknown })
+        .webkitSpeechRecognition;
+
+    if (!SpeechRec) {
+      toast.info(
+        "Voice mic not supported in this browser — type a Hindi/Gujarati/English sentence below & tap Auto-Fill."
+      );
+      return;
+    }
+
+    const rec = new SpeechRec() as {
+      lang: string;
+      interimResults: boolean;
+      maxAlternatives: number;
+      onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+      onerror: () => void;
+      onend: () => void;
+      start: () => void;
+    };
+    rec.lang = lang === "hi" ? "hi-IN" : lang === "gu" ? "gu-IN" : "en-IN";
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    setVoiceListening(true);
+
+    rec.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || "";
+      if (transcript) {
+        void applyVoiceTextToForm(transcript);
+      }
+    };
+    rec.onerror = () => {
+      setVoiceListening(false);
+      toast.error("Could not hear speech. Please try again or type below.");
+    };
+    rec.onend = () => {
+      setVoiceListening(false);
+    };
+    rec.start();
   };
 
   if (submittedReport) {
@@ -620,7 +706,57 @@ export function ReportFormPage() {
 
       {/* STEP 2: Who Needs Help */}
       {step === 2 && (
-        <div className="midnight-card p-6 space-y-5">
+        <div className="midnight-card p-4 sm:p-6 space-y-4">
+          {/* Voice-to-Pin ("Bolo to Pin") Assistant */}
+          <div className="p-3 rounded-[16px] bg-[var(--accent-soft)]/60 border border-[var(--accent)]/35 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[var(--accent-ink)]">
+                Bolo-to-Pin (Voice Auto-Fill · EN / हिं / ગુ)
+              </span>
+              <button
+                type="button"
+                onClick={handleVoiceMic}
+                className={`px-3 h-8 rounded-full text-[11px] font-bold inline-flex items-center gap-1.5 ${
+                  voiceListening
+                    ? "bg-[#E5484D] text-white"
+                    : "bg-[#111113] dark:bg-white text-white dark:text-zinc-950"
+                }`}
+              >
+                {voiceListening ? (
+                  <>
+                    <MicOff className="w-3.5 h-3.5" />
+                    {t("listening")}
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-3.5 h-3.5" />
+                    {t("speakHelp")}
+                  </>
+                )}
+              </button>
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={voiceTranscript}
+                onChange={(e) => setVoiceTranscript(e.target.value)}
+                placeholder='e.g. "Kalupur gate par 4 log aur 2 bachche hain, 4 kambal chahiye"'
+                className="flex-1 min-w-0 px-3 h-9 text-xs border border-[var(--line)] rounded-xl bg-[var(--surface)]"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (voiceTranscript.trim()) {
+                    void applyVoiceTextToForm(voiceTranscript);
+                  }
+                }}
+                className="px-3 h-9 rounded-xl bg-[var(--accent)] text-zinc-950 text-[11px] font-bold whitespace-nowrap"
+              >
+                Auto-Fill
+              </button>
+            </div>
+          </div>
+
           <div className="space-y-2">
             <span className="text-xs font-bold text-[var(--ink-soft)]">
               How many people need clothes or blankets?

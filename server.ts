@@ -4,6 +4,14 @@ import fs from "fs";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import {
+  bootstrapAdminPasscode,
+  createPublicSession,
+  getAuthStatus,
+  issueSignedSessionToken,
+  verifyAdminPasscode,
+  verifySignedSessionToken,
+} from "./backend/authEngine.ts";
+import {
   acceptReportAtomic,
   addBundle,
   addReport,
@@ -11,6 +19,7 @@ import {
   deleteNeed,
   evaluateCedarPolicy,
   exportS3Manifest,
+  fetchLiveAhmedabadWeather,
   getSnapshot,
   markAllNotificationsRead,
   markDelivered,
@@ -21,6 +30,7 @@ import {
   runExpiryTick,
   runStrandsDonationParse,
   runStrandsReportTriage,
+  runStrandsVoiceReportParse,
   searchPlacesOpenSearch,
   updateBeds,
   updateReportStatus,
@@ -28,6 +38,7 @@ import {
   verifyPlace,
   verifySpotWithAws,
 } from "./backend/awsEngine.ts";
+import { DEMO_USERS } from "./src/data/seed.ts";
 import { Role } from "./src/types/index.ts";
 
 dotenv.config();
@@ -35,9 +46,15 @@ dotenv.config();
 const PORT = 3000;
 
 function parseRole(req: express.Request): Role {
-  const header = (req.headers["x-demo-role"] as string) || "visitor";
-  const valid: Role[] = ["visitor", "donor", "volunteer", "ngo", "admin"];
-  return valid.includes(header as Role) ? (header as Role) : "visitor";
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    const token = authHeader.slice(7).trim();
+    const verified = verifySignedSessionToken(token);
+    if (verified) {
+      return verified.role;
+    }
+  }
+  return "visitor";
 }
 
 async function startServer() {
@@ -51,15 +68,110 @@ async function startServer() {
       region: process.env.AWS_REGION || "ap-south-1",
       services: [
         "API Gateway + Express/Lambda Router",
+        "HMAC Signed Session + Scrypt Admin Gate",
         "DynamoDB Optimistic Locking (ConditionExpression)",
         "Amazon Cognito Role Groups",
         "Cedar Policy RBAC Evaluator",
-        "Strands Agent Triage & Parser",
-        "SageMaker AI Cold-Risk Predictor",
+        "Strands Agent Triage & Voice Parser",
+        "SageMaker AI Cold-Risk + Live Weather",
         "OpenSearch Geo-Place Index",
         "EventBridge TTL Claim Sweeper",
         "S3 Manifest Archiver",
       ],
+    });
+  });
+
+  // Auth & Session Endpoints (Signed Bearer Tokens + Passcode Gate for NGO/Admin)
+  app.get("/api/auth/status", (_req, res) => {
+    res.json(getAuthStatus());
+  });
+
+  app.post("/api/auth/session", (req, res) => {
+    const { role = "visitor", userId, name } = (req.body || {}) as {
+      role?: string;
+      userId?: string;
+      name?: string;
+    };
+    if (role !== "visitor" && role !== "donor" && role !== "volunteer") {
+      res.status(403).json({
+        ok: false,
+        role: "visitor",
+        userId: DEMO_USERS[0].id,
+        displayName: DEMO_USERS[0].name,
+        reason: "NGO and Admin roles require passcode verification.",
+        authStatus: getAuthStatus(),
+      });
+      return;
+    }
+    res.json(createPublicSession({ role, userId, name }));
+  });
+
+  app.post("/api/auth/bootstrap-admin", (req, res) => {
+    const { passcode = "" } = (req.body || {}) as { passcode?: string };
+    const result = bootstrapAdminPasscode(passcode);
+    if (!result.ok) {
+      res.status(400).json({ ok: false, reason: result.reason, authStatus: getAuthStatus() });
+      return;
+    }
+    res.json({ ok: true, authStatus: getAuthStatus() });
+  });
+
+  app.post("/api/auth/elevate", (req, res) => {
+    const { role, passcode = "", userId } = (req.body || {}) as {
+      role?: string;
+      passcode?: string;
+      userId?: string;
+    };
+    if (role !== "ngo" && role !== "admin") {
+      res.status(400).json({
+        ok: false,
+        role: "visitor",
+        userId: DEMO_USERS[0].id,
+        displayName: DEMO_USERS[0].name,
+        reason: "Select NGO or Admin role to verify.",
+        authStatus: getAuthStatus(),
+      });
+      return;
+    }
+    const status = getAuthStatus();
+    if (!status.passcodeConfigured) {
+      res.status(400).json({
+        ok: false,
+        role: "visitor",
+        userId: DEMO_USERS[0].id,
+        displayName: DEMO_USERS[0].name,
+        reason: "Set the Admin/NGO access passcode first.",
+        authStatus: status,
+      });
+      return;
+    }
+    if (!verifyAdminPasscode(passcode)) {
+      res.status(401).json({
+        ok: false,
+        role: "visitor",
+        userId: DEMO_USERS[0].id,
+        displayName: DEMO_USERS[0].name,
+        reason: "Incorrect Admin/NGO passcode.",
+        authStatus: status,
+      });
+      return;
+    }
+    const preset =
+      DEMO_USERS.find((u) => u.id === userId && u.role === role) ||
+      DEMO_USERS.find((u) => u.role === role) ||
+      DEMO_USERS[0];
+    const token = issueSignedSessionToken({
+      userId: preset.id,
+      role,
+      displayName: preset.name,
+    });
+    res.json({
+      ok: true,
+      token,
+      role,
+      userId: preset.id,
+      displayName: preset.name,
+      authStatus: status,
     });
   });
 
@@ -114,10 +226,15 @@ async function startServer() {
       res.status(403).json({ ok: false, reason: cedar.reason });
       return;
     }
-    const { targetNeedId } = req.body as { targetNeedId?: string };
-    const result = markDelivered(req.params.id, targetNeedId);
+    const { targetNeedId, handoverOtp } = req.body as {
+      targetNeedId?: string;
+      handoverOtp?: string;
+    };
+    const result = markDelivered(req.params.id, targetNeedId, handoverOtp);
     if (!result.bundle) {
-      res.status(404).json({ ok: false, reason: "Bundle not found" });
+      res
+        .status(result.reason ? 400 : 404)
+        .json({ ok: false, reason: result.reason || "Bundle not found" });
       return;
     }
     res.json({ ok: true, ...result });
@@ -248,10 +365,20 @@ async function startServer() {
     res.json({ ok: true, notifications: markAllNotificationsRead() });
   });
 
-  // Strands Agents & SageMaker & OpenSearch & Cedar & S3 endpoints
+  // Strands Agents & Live Weather & SageMaker & OpenSearch & Cedar & S3 endpoints
+  app.get("/api/weather/live", async (_req, res) => {
+    const weather = await fetchLiveAhmedabadWeather();
+    res.json(weather);
+  });
+
   app.post("/api/agent/parse-donation", (req, res) => {
     const { text = "" } = req.body as { text?: string };
     res.json(runStrandsDonationParse(text));
+  });
+
+  app.post("/api/agent/parse-report", (req, res) => {
+    const { text = "" } = req.body as { text?: string };
+    res.json(runStrandsVoiceReportParse(text));
   });
 
   app.get("/api/agent/triage/:reportId", (req, res) => {

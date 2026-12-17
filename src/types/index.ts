@@ -78,6 +78,8 @@ export interface Bundle {
   claimedAt?: string;
   claimExpiresAt?: string;
   targetNeedId?: string;
+  handoverCode?: string;
+  deliveredProofNote?: string;
   version: number;
 }
 
@@ -218,4 +220,43 @@ export interface StrandsTriageOutput {
   matchedShelterName?: string;
   matchedBundleId?: string;
   steps: string[];
+}
+
+export interface LiveWeatherSnapshot {
+  city: string;
+  temperatureC: number;
+  feelsLikeC: number;
+  windKmh: number;
+  visibilityKm: number;
+  fogLikely: boolean;
+  dailyMinC: number[];
+  dailyMaxC?: number[];
+  source: "open-meteo-live" | "imd-winter-fallback";
+  updatedAt: string;
+}
+
+export interface StrandsVoiceReportParse {
+  agentName: string;
+  peopleCount: number;
+  hasChildOrElderly: boolean;
+  needsMedicalHelp: boolean;
+  needs: ItemCategory[];
+  detectedAreaHint?: string;
+  confidence: number;
+}
+
+export interface AuthStatusInfo {
+  passcodeConfigured: boolean;
+  envPasscodeActive: boolean;
+  privilegedRolesProtected: boolean;
+}
+
+export interface AuthSessionResponse {
+  ok: boolean;
+  token?: string;
+  role: Role;
+  userId: string;
+  displayName: string;
+  reason?: string;
+  authStatus: AuthStatusInfo;
 }

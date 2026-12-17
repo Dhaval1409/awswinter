@@ -1,66 +1,137 @@
-import { addDays, format } from "date-fns";
+import { addDays, endOfDay, format, startOfDay } from "date-fns";
 import {
+  Clock,
   CloudFog,
   Flame,
+  HandHeart,
+  MapPin,
   ShieldCheck,
   Snowflake,
   Sprout,
   ThermometerSnowflake,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useLanguage } from "../components/common/LanguageContext.tsx";
 import { useRouter } from "../components/common/RouterContext.tsx";
 import { ReliefLeafletMap } from "../components/map/ReliefLeafletMap.tsx";
 import { SegmentedControl } from "../components/ui/MidnightUI.tsx";
+import {
+  AHMEDABAD_CENTER,
+  getAlertCoordinates,
+  haversineKm,
+} from "../lib/geo.ts";
 import { reliefApi } from "../services/api.ts";
 import { useAppStore } from "../store/useAppStore.ts";
-import { SageMakerColdRisk } from "../types/index.ts";
+import { AlertLevel, ColdAlert, SageMakerColdRisk } from "../types/index.ts";
+
+const SEVERITY_RANK: Record<AlertLevel, number> = {
+  severe: 0,
+  warning: 1,
+  watch: 2,
+};
+
+function formatAlertValidity(alert: ColdAlert, dayIdx: number): string {
+  const fromMs = new Date(alert.validFrom).getTime();
+  const toMs = new Date(alert.validTo).getTime();
+  const hoursSpan = Math.round((toMs - fromMs) / 3600000);
+  if (dayIdx === 0) {
+    if (hoursSpan >= 24) return "Tonight & Tomorrow";
+    return alert.fog ? "Tonight · 2–6 AM" : "Tonight · Until morning";
+  }
+  return `Active ${format(new Date(alert.validTo), "EEE, h a")}`;
+}
 
 export function ColdAlertsPage() {
   const { navigate } = useRouter();
-  const { role, alerts, places, stock, needs } = useAppStore();
+  const { t } = useLanguage();
+  const { role, alerts, places, stock, needs, liveWeather, userCoords } =
+    useAppStore();
 
   const [modeTab, setModeTab] = useState<"all" | "farmers" | "ngo">("all");
   const [selectedDayIdx, setSelectedDayIdx] = useState(0);
   const [expandedAlerts, setExpandedAlerts] = useState<Record<string, boolean>>({});
 
-  const [simTemp, setSimTemp] = useState(6);
-  const [simFog, setSimFog] = useState(true);
+  const [simTemp, setSimTemp] = useState(() => liveWeather?.dailyMinC?.[0] ?? 8);
+  const [simFog, setSimFog] = useState(() => liveWeather?.fogLikely ?? true);
   const [prediction, setPrediction] = useState<SageMakerColdRisk | null>(null);
 
-  const filteredAlerts = useMemo(() => {
-    return alerts.filter((a) => {
-      if (modeTab === "farmers") {
-        return a.audience === "farmers" || a.fog || a.minTempC <= 8;
-      }
-      if (modeTab === "ngo") {
-        return a.audience === "ngo";
-      }
-      return true;
-    });
-  }, [alerts, modeTab]);
+  useEffect(() => {
+    if (liveWeather) {
+      setSimTemp(liveWeather.dailyMinC[0] ?? liveWeather.temperatureC);
+      setSimFog(liveWeather.fogLikely);
+    }
+  }, [liveWeather]);
+
+  const refCoords = userCoords || AHMEDABAD_CENTER;
+
+  const sortedAlerts = useMemo(() => {
+    return alerts
+      .filter((a) => {
+        if (modeTab === "farmers") {
+          return a.audience === "farmers" || a.fog || a.minTempC <= 8;
+        }
+        if (modeTab === "ngo") {
+          return a.audience === "ngo";
+        }
+        return true;
+      })
+      .map((alert) => {
+        const coords = getAlertCoordinates(alert.area);
+        const distanceKm = haversineKm(
+          refCoords.lat,
+          refCoords.lng,
+          coords.lat,
+          coords.lng
+        );
+        return {
+          alert,
+          distanceKm,
+          nearYou: distanceKm <= 25,
+        };
+      })
+      .sort((a, b) => {
+        const sevDiff =
+          SEVERITY_RANK[a.alert.level] - SEVERITY_RANK[b.alert.level];
+        if (sevDiff !== 0) return sevDiff;
+        return a.distanceKm - b.distanceKm;
+      });
+  }, [alerts, modeTab, refCoords]);
 
   const dayPills = useMemo(() => {
     const base = new Date();
-    const list = filteredAlerts.length > 0 ? filteredAlerts : alerts;
-    return list.slice(0, 5).map((alert, idx) => {
+    return Array.from({ length: 5 }, (_, idx) => {
       const date = addDays(base, idx);
+      const dayStart = startOfDay(date).getTime();
+      const dayEnd = endOfDay(date).getTime();
+
+      const dayAlerts = sortedAlerts.filter(({ alert }) => {
+        const fromMs = new Date(alert.validFrom).getTime();
+        const toMs = new Date(alert.validTo).getTime();
+        return fromMs <= dayEnd && toMs >= dayStart;
+      });
+
+      const liveHigh = liveWeather?.dailyMaxC?.[idx] ?? 25 + Math.min(idx, 3);
+      const liveLow = liveWeather?.dailyMinC?.[idx] ?? 8 + idx;
+      const lowTempC =
+        dayAlerts.length > 0
+          ? Math.min(liveLow, ...dayAlerts.map((d) => d.alert.minTempC))
+          : liveLow;
+
       return {
         idx,
+        dateLabel: format(date, "EEE, d MMM"),
         dow: format(date, "EEE"),
         dayNum: format(date, "d"),
-        alert,
+        highTempC: liveHigh,
+        lowTempC,
+        hasAlert: dayAlerts.length > 0,
+        alerts: dayAlerts,
       };
     });
-  }, [filteredAlerts, alerts]);
+  }, [sortedAlerts, liveWeather]);
 
   const activeDay = dayPills[selectedDayIdx] || dayPills[0];
-
-  // Put selected alert first, then other visible alerts so >= 2 alerts appear on first screen
-  const visibleAlerts = useMemo(() => {
-    if (!activeDay) return filteredAlerts;
-    const rest = filteredAlerts.filter((a) => a.id !== activeDay.alert.id);
-    return [activeDay.alert, ...rest];
-  }, [activeDay, filteredAlerts]);
+  const visibleAlerts = activeDay ? activeDay.alerts : sortedAlerts;
 
   const communityCenters = useMemo(
     () =>
@@ -104,9 +175,21 @@ export function ColdAlertsPage() {
   return (
     <div className="space-y-3.5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <h1 className="text-[22px] font-bold tracking-tight">
-          Cold &amp; Fog Alerts
-        </h1>
+        <div>
+          <h1 className="text-[22px] font-bold tracking-tight">
+            {t("coldAlertsTitle")}
+          </h1>
+          {liveWeather && (
+            <p className="text-[11.5px] text-[var(--ink-soft)] tabular-nums">
+              Ahmedabad now:{" "}
+              <strong className="text-[var(--ink)] font-bold">
+                {liveWeather.temperatureC}°C
+              </strong>{" "}
+              (feels {liveWeather.feelsLikeC}°C) · Wind {liveWeather.windKmh} km/h · Visibility{" "}
+              {liveWeather.visibilityKm} km
+            </p>
+          )}
+        </div>
 
         <SegmentedControl
           layoutId="alerts-mode-tabs"
@@ -123,16 +206,16 @@ export function ColdAlertsPage() {
         />
       </div>
 
-      {/* Compact Day Strip (46w x 56h) */}
+      {/* Compact Day Strip with H/L and amber highlight ONLY when an alert exists that day */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
         {dayPills.map((d) => {
           const active = d.idx === (activeDay?.idx ?? 0);
           return (
             <button
-              key={d.alert.id + d.idx}
+              key={d.dateLabel}
               type="button"
               onClick={() => setSelectedDayIdx(d.idx)}
-              className={`w-[50px] h-[56px] px-1.5 rounded-[14px] border flex flex-col items-center justify-center gap-0.5 transition-all shrink-0 ${
+              className={`min-w-[56px] h-[58px] px-2 rounded-[14px] border flex flex-col items-center justify-center gap-0.5 transition-all shrink-0 ${
                 active
                   ? "bg-[#111113] dark:bg-white text-white dark:text-zinc-950 border-transparent shadow-sm"
                   : "bg-[var(--surface)] text-[var(--ink)] border-[var(--line)]"
@@ -149,88 +232,152 @@ export function ColdAlertsPage() {
                 {d.dayNum}
               </span>
               <span
-                className={`text-[11px] font-mono font-semibold tabular-nums leading-none ${
-                  active ? "text-[var(--accent)]" : "text-[var(--accent-ink)]"
+                className={`text-[10.5px] font-bold tabular-nums leading-none ${
+                  d.hasAlert
+                    ? active
+                      ? "text-[var(--accent)]"
+                      : "text-[var(--accent-ink)]"
+                    : active
+                    ? "opacity-75"
+                    : "text-[var(--ink-soft)]"
                 }`}
               >
-                {d.alert.minTempC}°C
+                {d.highTempC}/{d.lowTempC}°
               </span>
             </button>
           );
         })}
       </div>
 
-      {/* Compact Alert Cards (>= 2 visible above fold) */}
+      {/* Filtered Alert Cards sorted by Severity then Proximity */}
       <div className="space-y-2">
-        {visibleAlerts.map((alert, idx) => {
-          const isSelected = idx === 0;
-          const expanded = Boolean(expandedAlerts[alert.id]);
-          return (
-            <div
-              key={alert.id}
-              className={`midnight-card p-3 space-y-1.5 ${
-                isSelected && alert.level === "severe"
-                  ? "border-[#E5484D]/45 bg-[var(--danger-soft)]/45"
-                  : isSelected && alert.level === "warning"
-                  ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/45"
-                  : ""
-              }`}
+        {visibleAlerts.length === 0 ? (
+          <div className="midnight-card p-4 flex items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-[14px] font-semibold">
+                No cold alerts for {activeDay?.dateLabel}
+              </div>
+              <p className="text-[12px] text-[var(--ink-soft)] tabular-nums">
+                Forecast H/L {activeDay?.highTempC}° / {activeDay?.lowTempC}°C · Normal shelter hours apply.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedDayIdx(0)}
+              className="px-3 h-8 rounded-full bg-[#111113] dark:bg-white text-white dark:text-zinc-950 text-xs font-semibold shrink-0"
             >
-              {/* Row 1: Inline Level Badge + Min Temp + Fog */}
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold uppercase ${
-                    alert.level === "severe"
-                      ? "bg-[var(--danger-soft)] text-[#E5484D] dark:text-[#FF6369]"
-                      : alert.level === "warning"
-                      ? "bg-[var(--accent-soft)] text-[var(--accent-ink)]"
-                      : "bg-[var(--surface-subtle)] text-[var(--ink-soft)]"
-                  }`}
-                >
-                  <Snowflake className="w-3 h-3" strokeWidth={1.75} />
-                  {alert.level}
-                </span>
+              Today
+            </button>
+          </div>
+        ) : (
+          visibleAlerts.map(({ alert, nearYou }, idx) => {
+            const isTop = idx === 0;
+            const expanded = Boolean(expandedAlerts[alert.id]);
+            const showActionCtas =
+              alert.level === "severe" || alert.level === "warning";
 
-                <div className="flex items-center gap-2 font-mono font-semibold tabular-nums text-[var(--ink)]">
-                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                    <ThermometerSnowflake className="w-3.5 h-3.5 text-[var(--accent)]" />
-                    {alert.minTempC}°C min
-                  </span>
-                  {alert.fog && (
-                    <span className="inline-flex items-center gap-1 font-sans text-[var(--ink-soft)] whitespace-nowrap">
-                      <CloudFog className="w-3.5 h-3.5" />
-                      Dense fog
+            return (
+              <div
+                key={alert.id}
+                className={`midnight-card p-3 space-y-1.5 ${
+                  isTop && alert.level === "severe"
+                    ? "border-[#E5484D]/45 bg-[var(--danger-soft)]/40"
+                    : isTop && alert.level === "warning"
+                    ? "border-[var(--accent)]/45 bg-[var(--accent-soft)]/40"
+                    : ""
+                }`}
+              >
+                {/* Row 1: Severity Badge + Near you + Min Temp + Fog */}
+                <div className="flex items-center justify-between gap-2 text-[11px] flex-wrap">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold uppercase ${
+                        alert.level === "severe"
+                          ? "bg-[var(--danger-soft)] text-[#E5484D] dark:text-[#FF6369]"
+                          : alert.level === "warning"
+                          ? "bg-[var(--accent-soft)] text-[var(--accent-ink)]"
+                          : "bg-[var(--surface-subtle)] text-[var(--ink-soft)]"
+                      }`}
+                    >
+                      <Snowflake className="w-3 h-3" strokeWidth={1.75} />
+                      {alert.level}
                     </span>
+                    {nearYou && (
+                      <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-[var(--surface-subtle)] text-[var(--ink)] font-semibold">
+                        Near you
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 font-bold tabular-nums text-[var(--ink)]">
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <ThermometerSnowflake className="w-3.5 h-3.5 text-[var(--accent)]" />
+                      {alert.minTempC}°C min
+                    </span>
+                    {alert.fog && (
+                      <span className="inline-flex items-center gap-1 font-medium text-[var(--ink-soft)] whitespace-nowrap">
+                        <CloudFog className="w-3.5 h-3.5" />
+                        Fog
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Row 2: Title + Validity Window */}
+                <div className="space-y-0.5">
+                  <h2 className="text-[15px] font-semibold leading-snug line-clamp-2">
+                    {alert.area}
+                  </h2>
+                  <div className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--ink-soft)]">
+                    <Clock className="w-3 h-3" strokeWidth={1.75} />
+                    {formatAlertValidity(alert, selectedDayIdx)}
+                  </div>
+                </div>
+
+                {/* Row 3: 2-line Clamped Advice + More toggle */}
+                <div className="text-[13px] text-[var(--ink-soft)] leading-[1.4]">
+                  <p className={expanded ? "" : "line-clamp-2"}>{alert.advice}</p>
+                  {alert.advice.length > 85 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedAlerts((prev) => ({
+                          ...prev,
+                          [alert.id]: !prev[alert.id],
+                        }))
+                      }
+                      className="text-[11.5px] font-semibold text-[var(--accent-ink)] mt-0.5"
+                    >
+                      {expanded ? "Less" : "More"}
+                    </button>
                   )}
                 </div>
-              </div>
 
-              {/* Row 2: Title 15/600 */}
-              <h2 className="text-[15px] font-semibold leading-snug line-clamp-2">
-                {alert.area}
-              </h2>
-
-              {/* Row 3: 2-line Clamped Description + More toggle */}
-              <div className="text-[13px] text-[var(--ink-soft)] leading-[1.4]">
-                <p className={expanded ? "" : "line-clamp-2"}>{alert.advice}</p>
-                {alert.advice.length > 85 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpandedAlerts((prev) => ({
-                        ...prev,
-                        [alert.id]: !prev[alert.id],
-                      }))
-                    }
-                    className="text-[11.5px] font-semibold text-[var(--accent-ink)] mt-0.5"
-                  >
-                    {expanded ? "Less" : "More"}
-                  </button>
+                {/* Row 4: Actionable CTAs on Severe / Warning alerts */}
+                {showActionCtas && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => navigate("/map")}
+                      className="inline-flex items-center gap-1.5 px-3 h-8 rounded-full bg-[#111113] dark:bg-white text-white dark:text-zinc-950 text-[11.5px] font-semibold"
+                    >
+                      <MapPin className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      View shelters
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate("/donate")}
+                      className="inline-flex items-center gap-1.5 px-3 h-8 rounded-full bg-[var(--accent-soft)] text-[var(--accent-ink)] text-[11.5px] font-semibold"
+                    >
+                      <HandHeart className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      Donate blankets
+                    </button>
+                  </div>
                 )}
               </div>
-            </div>
-          );
-        })}
+            );
+          })
+        )}
       </div>
 
       {/* Farmers Night Shift Warmth Map when Farmers tab active */}
