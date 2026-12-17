@@ -34,14 +34,3 @@ DYNAMODB_ENDPOINT=http://localhost:4566 npm run dev
 - Global cold-related mortality (~4.0–4.5M/year): Approximate global estimate from Lancet temperature-mortality studies.
 - Coordinates, shelter capacities, and phone numbers in seed data are demo records for Ahmedabad pilot testing.
 
-## 3-Minute Hackathon Demo Script
-
-1. Open `/` and review Ahmedabad winter impact metrics and root-cause mapping.
-2. Open `/map`, filter by **Urgent Needs Only** or **Beds Available Now**, and inspect `Smit Foundation` (`/places/p5`).
-3. Switch to `DONOR: Riya Shah`, open `/donate`, test **Strands Smart Parser** (`"5 blankets and 3 kids jackets"`), and submit.
-4. Switch to `VOLUNTEER: Karan Patel`, open `/bundles`, and click **Simulate Two Volunteers Claiming at Once** to observe one `SUCCEEDED` lock and one `ConditionalCheckFailedException`.
-5. Open `/my-claims`, mark a bundle delivered, and watch shelter need progress update.
-6. Switch to `NGO: Smit Foundation` (`/ngo`), mark a need fulfilled, and inspect the volunteer reassignment notification in the bell dropdown.
-7. Switch to `ADMIN` (`/admin`), approve `New Riverfront Night Shelter (demo)`, and verify it appears on `/map`.
-8. Open **Spot & Pin** (`/report`), tap a location, optionally upload a street photo, run **Verify Location & Photo with AWS AI** (Strands local agent / Amazon Bedrock Nova Lite) to mark an **AI-Verified Help Needed Area** on `/map`, then inspect exact coordinates and **Strands Triage** on `/reports`.
-9. Open `/alerts`, toggle **Farmers Mode**, run the **SageMaker Cold-Risk Estimator**, and test the **SOS 108/112** dialog.
